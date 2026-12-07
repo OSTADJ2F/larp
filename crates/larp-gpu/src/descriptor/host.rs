@@ -1387,11 +1387,8 @@ impl HostHeap {
         // slot of a whole walk a second time (measured: 70,149 of 72,800
         // found the same, 60-180 ms of a frame). A title write on another
         // thread names its slot as before.
-        if was && !in_heap_pass() {
-            self.changed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(index);
+        if was {
+            name_for_next_pass(&self.changed, index);
         }
     }
 
@@ -5120,6 +5117,16 @@ fn in_heap_pass() -> bool {
     IN_HEAP_PASS.with(std::cell::Cell::get)
 }
 
+/// Names title slot `index` for the next heap pass
+/// ([`HostHeap::buffer_changes`]), unless this thread is the heap pass
+/// itself looking at the slot ([`HostHeap::note_buffer`] says why).
+fn name_for_next_pass(changed: &Mutex<std::collections::HashSet<u32>>, index: u32) {
+    if in_heap_pass() {
+        return;
+    }
+    changed.lock().unwrap_or_else(|e| e.into_inner()).insert(index);
+}
+
 /// Marks this thread as walking the heap pass's slots until dropped.
 pub(crate) struct HeapPassWalk;
 
@@ -5138,7 +5145,8 @@ impl Drop for HeapPassWalk {
 
 #[cfg(test)]
 mod heap_pass_tests {
-    use super::{HeapPassWalk, in_heap_pass};
+    use super::{HeapPassWalk, in_heap_pass, name_for_next_pass};
+    use std::sync::Mutex;
 
     #[test]
     fn the_heap_pass_walk_marks_its_own_thread_until_it_is_dropped() {
@@ -5152,5 +5160,24 @@ mod heap_pass_tests {
             assert!(!other);
         }
         assert!(!in_heap_pass());
+    }
+
+    #[test]
+    fn a_title_write_during_the_heap_pass_is_still_named_for_the_next_one() {
+        let changed = Mutex::default();
+        {
+            let _walk = HeapPassWalk::enter();
+            // The pass's own write of the slot it is looking at: not named.
+            name_for_next_pass(&changed, 7);
+            // A title thread writes another slot while the pass runs: named.
+            std::thread::scope(|s| {
+                s.spawn(|| name_for_next_pass(&changed, 9));
+            });
+        }
+        // After the pass, this thread's writes are named again.
+        name_for_next_pass(&changed, 11);
+        let mut named: Vec<u32> = changed.into_inner().unwrap().into_iter().collect();
+        named.sort_unstable();
+        assert_eq!(named, [9, 11]);
     }
 }
