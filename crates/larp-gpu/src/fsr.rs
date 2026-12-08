@@ -96,22 +96,6 @@ const OUTPUT: usize = 6;
 /// The inputs the dispatch cannot do without: colour, depth, motion
 /// vectors.
 const REQUIRED: [usize; 3] = [0, 1, 2];
-/// The title's reactive mask, by its place among the resources.
-const REACTIVE: usize = 4;
-
-/// Where in the title's dispatch description its reactive mask is named,
-/// and where in that resource the state the title states it in is
-/// (for [`crate::dlss`], which reads the description by offset).
-pub(crate) const REACTIVE_AT: usize =
-    std::mem::offset_of!(DispatchUpscale, resources) + REACTIVE * std::mem::size_of::<ffx::Resource>();
-pub(crate) const STATE_IN_RESOURCE: usize = std::mem::offset_of!(ffx::Resource, state);
-
-const _: () = {
-    // `ffxDispatchDescUpscale`: `reactive` after colour, depth, motion
-    // vectors and exposure.
-    assert!(REACTIVE_AT == 0xD8);
-    assert!(STATE_IN_RESOURCE == 0x28);
-};
 
 /// `FFX_UPSCALE_ENABLE_*` create flags the frame generation is told.
 const DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
@@ -370,7 +354,7 @@ pub(crate) fn query(ctx: &Context, desc: *mut u8) -> Option<u32> {
 
 /// `FfxApiResourceState` bits as the legacy D3D12 states the runtime's
 /// barriers give them (`ffxGetDX12StateFromResourceState`).
-pub(crate) fn legacy_state(state: u32) -> u32 {
+fn legacy_state(state: u32) -> u32 {
     const MAP: [(u32, u32); 9] = [
         (ffx::STATE_UNORDERED_ACCESS, 0x8),
         (ffx::STATE_COMPUTE_READ, 0x40),
@@ -383,13 +367,6 @@ pub(crate) fn legacy_state(state: u32) -> u32 {
         (1 << 0, 0),      // common
     ];
     MAP.iter().filter(|(bit, _)| state & bit != 0).fold(0, |s, (_, legacy)| s | legacy)
-}
-
-/// For an input the title states as `stated`: the legacy states it is
-/// moved between (from, to) so that a compute shader can read it, or
-/// none where the stated state already holds that read (module comment).
-pub(crate) fn read_transition(stated: u32) -> Option<(u32, u32)> {
-    (stated & ffx::STATE_COMPUTE_READ == 0).then(|| (legacy_state(stated), legacy_state(ffx::STATE_COMPUTE_READ)))
 }
 
 fn once_failed(what: &str, result: u32) {
@@ -574,20 +551,5 @@ mod tests {
         assert_eq!(parse_pre_exposure(Some("NaN")), None);
         assert_eq!(parse_pre_exposure(Some("inf")), None);
         assert_eq!(parse_pre_exposure(Some("invalid")), None);
-    }
-
-    /// The title's mask pass leaves its masks as it wrote them (a render
-    /// target): such an input is moved to the non-pixel shader read and
-    /// back; one stated readable by compute is left as it is.
-    #[test]
-    fn an_input_not_stated_readable_by_compute_is_moved_for_the_read() {
-        use super::read_transition;
-        const RENDER_TARGET: u32 = 1 << 8;
-        const UNORDERED_ACCESS: u32 = 1 << 1;
-        assert_eq!(read_transition(RENDER_TARGET), Some((0x4, 0x40)));
-        assert_eq!(read_transition(UNORDERED_ACCESS), Some((0x8, 0x40)));
-        assert_eq!(read_transition(0), Some((0, 0x40)));
-        assert_eq!(read_transition(crate::ffx::STATE_COMPUTE_READ), None);
-        assert_eq!(read_transition(crate::ffx::STATE_PIXEL_COMPUTE_READ), None);
     }
 }
