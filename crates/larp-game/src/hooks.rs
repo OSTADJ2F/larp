@@ -415,6 +415,12 @@ pub struct UpscalerMode {
     /// TAA result is therefore two thirds of the output too, scaled to the
     /// output after; the console's `scalingMode` reaches neither ratio.
     pub taa_ratios: Function,
+    /// `frame_upscaler_taa2_render_size(taa2, *width, *height, output
+    /// width, output height)`, slot 10 of that table, reached only through
+    /// it: each side of the output times the render ratio (kept to 0.2 to
+    /// 1) in `f32`, truncated; the size dispatch stores it as the frame's
+    /// render size. Nothing else reads the ratio.
+    pub taa_render_size: Function,
     /// Offsets in the TAA2 object of those two ratios (f32 each): the
     /// render ratio (slot 10 clamps it to 0.2 to 1) and the result's.
     pub taa_render_ratio: usize,
@@ -1810,6 +1816,12 @@ const HOOKS: &[Hooks] = &[Hooks {
             rva: 0x28F_1E70,
             // push rsi; sub rsp, 20h.
             entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
+        taa_render_size: Function {
+            rva: 0x7E_9440,
+            // vmovss xmm0, [rcx+90h] (the render ratio).
+            entry: &[0xC5, 0xFA, 0x10, 0x81, 0x90, 0x00, 0x00, 0x00],
             rip_relative: &[],
         },
         taa_render_ratio: 0x90,
