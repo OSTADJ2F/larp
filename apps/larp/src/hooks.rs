@@ -2006,17 +2006,77 @@ extern "system" fn taa_ratios(taa2: usize) {
     }
 }
 
-/// Detours TAA2's ratio callback in the image at `base`, so that the
-/// settings' render scale of the title's own upscaler reaches it; false if
-/// not placed, which leaves the title's own ratios. Call before the title
-/// runs.
+/// TAA2's render size as it was; whether the ratio callback's detour is in
+/// place, without which the render size is left as the title makes it; and
+/// the last render size put on the grid, for its log line.
+static TAA_RENDER_SIZE: AtomicUsize = AtomicUsize::new(0);
+static TAA_SCALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TAA_SIZE_LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// In place of `frame_upscaler_taa2_render_size`: the function itself,
+/// which truncates the output times the render ratio, then, where the
+/// settings ask TAA2's render scale, that size on the title's grid as on
+/// the DLSS and FSR path (`larp_gpu::dlss` `taa_render_size`). Off the
+/// grid the title's targets of a sixteenth of the render size (rounded
+/// down) and its count of 16-pixel tiles (rounded up) disagree: 3/4 of
+/// 1440 is 1080, 67.5 tiles.
+extern "system" fn taa_render_size(taa2: usize, width: *mut i32, height: *mut i32, out_width: i32, out_height: i32) -> i32 {
+    type Original = extern "system" fn(usize, *mut i32, *mut i32, i32, i32) -> i32;
+    // SAFETY: what the detour stored before this could be reached: the
+    // function as it was, which writes both sizes and returns the height.
+    let original: Original = unsafe { std::mem::transmute(TAA_RENDER_SIZE.load(Ordering::Acquire)) };
+    let result = original(taa2, width, height, out_width, out_height);
+    if !TAA_SCALED.load(Ordering::Acquire) {
+        return result;
+    }
+    let Some((w, h)) = larp_hle::dlss::taa_render_size(out_width, out_height) else {
+        return result;
+    };
+    // SAFETY: the two results the title's function has just written.
+    let before = unsafe { (width.read(), height.read()) };
+    unsafe {
+        width.write(w);
+        height.write(h);
+    }
+    let packed = (w as u32 as u64) << 32 | h as u32 as u64;
+    if TAA_SIZE_LOGGED.swap(packed, Ordering::Relaxed) != packed {
+        tracing::info!(
+            "upscaler: TAA2 render size {}x{} put on the title's 16-pixel grid: {w}x{h} for a {out_width}x{out_height} output",
+            before.0,
+            before.1
+        );
+    }
+    h
+}
+
+/// Detours TAA2's ratio callback and its render size in the image at
+/// `base`, so that the settings' render scale of the title's own upscaler
+/// reaches it, on the title's grid; false if either is not placed, which
+/// leaves the title's own ratios and sizes. Call before the title runs.
 pub fn taa_scale(base: usize, mode: &larp_game::hooks::UpscalerMode) -> bool {
     let _ = TAA_RATIO_AT.set((mode.taa_render_ratio, mode.taa_resolve_ratio));
+    // The render size first: it changes nothing until the ratios' detour
+    // is in place too (`TAA_SCALED`).
+    let f = &mode.taa_render_size;
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`, and no title code runs yet.
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, taa_render_size as *const () as usize, &TAA_RENDER_SIZE) } {
+        Ok(()) => tracing::debug!("hook: frame_upscaler_taa2_render_size at title+{:#x}: TAA2's render size on the title's grid", f.rva),
+        Err(e) => {
+            tracing::warn!(
+                "upscaler: frame_upscaler_taa2_render_size at title+{:#x} not placed: {e}; the title's own upscaler keeps \
+                 its own render scale",
+                f.rva
+            );
+            return false;
+        }
+    }
     let f = &mode.taa_ratios;
     // SAFETY: the table is for this exact image (its hash), mapped at
     // `base`, and no title code runs yet.
     match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, taa_ratios as *const () as usize, &TAA_RATIOS) } {
         Ok(()) => {
+            TAA_SCALED.store(true, Ordering::Release);
             tracing::debug!("hook: frame_upscaler_taa2_set_ratios at title+{:#x}: the settings' render scale of TAA2", f.rva);
             true
         }

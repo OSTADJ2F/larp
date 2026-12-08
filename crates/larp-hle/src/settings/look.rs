@@ -934,7 +934,8 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
 const TAA2_OWN_RATIO: f32 = 2.0 / 3.0;
 
 /// TAA2's render size for an output and a ratio, as its render size
-/// function makes it: each side times the ratio in `f32`, truncated.
+/// function makes it: each side times the ratio in `f32`, truncated. Only
+/// its own ratio stays so; a ratio of the settings is put on the grid.
 fn taa2_render_size((w, h): (u32, u32), ratio: f32) -> (u32, u32) {
     ((w as f32 * ratio) as u32, (h as f32 * ratio) as u32)
 }
@@ -955,11 +956,15 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
     let (w, h) = output_size(s);
     let size = match opt.def.key {
         // At default the title's own two thirds (`larp_game::settings`
-        // `Target::TaaScale`).
-        "scaling_mode" => {
-            let ratio = pick.and_then(|i| opt.def.choices.get(i)).map_or(TAA2_OWN_RATIO, |c| c.value as f32);
-            Some(taa2_render_size((w, h), ratio))
-        }
+        // `Target::TaaScale`), else the value's on the title's grid
+        // (`larp_gpu::dlss::taa_render_size`).
+        "scaling_mode" => Some(match pick.and_then(|i| opt.def.choices.get(i)) {
+            Some(c) => {
+                let (a, b) = larp_gpu::dlss::grid_size(w as i32, h as i32, f64::from(c.value as f32));
+                (a as u32, b as u32)
+            }
+            None => taa2_render_size((w, h), TAA2_OWN_RATIO),
+        }),
         "upscaler_mode" => {
             let r = match &opt.env {
                 Some((_, v)) => *v,

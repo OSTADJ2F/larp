@@ -389,10 +389,23 @@ pub fn answers() -> bool {
 }
 
 /// The render size on the path DLSS or FSR answers for an output of `width` x
-/// `height`: each side the scale taken of the output's, to the nearest
-/// line of the title's grid ([`GRID`]) that is not past the output's.
+/// `height`: [`grid_size`] at the scale taken.
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
-    let scale = f64::from(f32::from_bits(taken() as u32));
+    grid_size(width, height, f64::from(f32::from_bits(taken() as u32)))
+}
+
+/// The render size TAA2 is given for an output of `width` x `height` where
+/// the settings ask its render scale ([`taa_ratios`]): [`grid_size`] at
+/// that render ratio, as on the DLSS and FSR path. None for the title's
+/// own ratios, whose truncated products are left as they are.
+pub fn taa_render_size(width: i32, height: i32) -> Option<(i32, i32)> {
+    taa_ratios().map(|(render, _)| grid_size(width, height, f64::from(render)))
+}
+
+/// A render size of `scale` of an output of `width` x `height`: each side
+/// to the nearest line of the title's grid ([`GRID`]) that is not past the
+/// output's.
+pub fn grid_size(width: i32, height: i32, scale: f64) -> (i32, i32) {
     let side = |output: i32| {
         let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
@@ -1978,7 +1991,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 
 #[cfg(test)]
 mod taa_tests {
-    use super::{NOT_TAKEN_TAA, TITLE_TAA, taa_ratios_of};
+    use super::{GRID, NOT_TAKEN_TAA, TITLE_TAA, grid_size, taa_ratios_of};
 
     #[test]
     fn the_titles_own_taa_ratios_are_left_alone_until_a_scale_is_asked() {
@@ -1997,6 +2010,30 @@ mod taa_tests {
         // Kept to what TAA2's render size takes (0.2 to 1).
         assert_eq!(taa_ratios_of(0.1f32.to_bits()), Some((0.2, 1.0)));
         assert_eq!(taa_ratios_of(1.5f32.to_bits()), Some((1.0, 1.0)));
+    }
+
+    #[test]
+    fn an_asked_taa_render_size_is_on_the_titles_grid_and_within_the_output() {
+        let size = |output: (i32, i32), scale: f32| {
+            let (render, _) = taa_ratios_of(scale.to_bits()).unwrap();
+            grid_size(output.0, output.1, f64::from(render))
+        };
+        // 1440p: 3/4 truncates to 1920x1080, 5/6 to 2133x1200, 7/8 to
+        // 2240x1260; each side to its nearest line, half a line up.
+        assert_eq!(size((2560, 1440), 3.0 / 4.0), (1920, 1088));
+        assert_eq!(size((2560, 1440), 5.0 / 6.0), (2128, 1200));
+        assert_eq!(size((2560, 1440), 7.0 / 8.0), (2240, 1264));
+        // On the grid already: unchanged.
+        assert_eq!(size((2560, 1440), 1.0), (2560, 1440));
+        assert_eq!(size((3840, 2160), 2.0 / 3.0), (2560, 1440));
+        // Never past an output off the grid: 1080 has 67 whole lines.
+        assert_eq!(size((1920, 1080), 1.0), (1920, 1072));
+        for output in [(2560, 1440), (3440, 1440), (1920, 1080), (5120, 2880)] {
+            for scale in [0.2f32, 0.5, 2.0 / 3.0, 0.75, 0.8, 5.0 / 6.0, 0.9, 29.0 / 30.0, 1.0] {
+                let (w, h) = size(output, scale);
+                assert!(w % GRID == 0 && h % GRID == 0 && w <= output.0 && h <= output.1, "{output:?} {scale}: {w}x{h}");
+            }
+        }
     }
 }
 
