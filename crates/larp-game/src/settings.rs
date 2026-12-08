@@ -30,6 +30,9 @@ pub enum Target {
     /// The render size while an upscaler of ours answers the title's, as
     /// a part of the output size (`apps/larp` `fsr_render_size`).
     UpscalerScale,
+    /// The DLSS model NGX runs while DLSS answers (`larp_gpu::dlss`
+    /// `ask_preset`): NGX's preset number, 0 for NVIDIA's per mode.
+    DlssPreset,
     /// The render size of the title's own temporal upscaler (TAA2) as a
     /// part of the output size, its result then resolved at the whole
     /// output (`apps/larp` `taa_ratios`); at default the title's own
@@ -81,6 +84,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
+            Target::DlssPreset => Some("M"),
             Target::TaaScale => Some("2/3"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
@@ -102,6 +106,7 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => true,
             Target::UpscalerScale
+            | Target::DlssPreset
             | Target::TaaScale
             | Target::Reflex
             | Target::Upscaler
@@ -341,6 +346,27 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Reset,
         env: Some("LARP_UPSCALER_SCALE"),
+    },
+    Setting {
+        key: "dlss_preset",
+        page: Page::Picture,
+        label: "DLSS preset",
+        about: "The model DLSS runs. auto: NVIDIA's choice per mode (K for DLAA, quality and balanced, M for performance, L for ultra performance). J, K: transformer models; L, M: newer transformer models, sharper and with less ghosting, costlier; E, F: deprecated. Changes at once; used only while DLSS upscales.",
+        // NGX's preset numbers (`nvsdk_ngx_defs.h`): the ones it offers,
+        // as `larp_gpu::dlss::PRESETS`. A change makes the feature again at
+        // the next evaluation.
+        target: Target::DlssPreset,
+        choices: &[
+            c("auto", 0.0),
+            c("E", 5.0),
+            c("F", 6.0),
+            c("J", 10.0),
+            c("K", 11.0),
+            c("L", 12.0),
+            c("M", 13.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_DLSS_PRESET"),
     },
     Setting {
         key: "upscaler_sharpening",

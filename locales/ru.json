@@ -267,6 +267,8 @@
     "setting.directional_screen_space_shadow_quality.label": "Экранные тени солнца",
     "setting.directional_shadow_quality.about": "Качество основных теней от солнца.",
     "setting.directional_shadow_quality.label": "Качество теней солнца",
+    "setting.dlss_preset.about": "Модель, которую использует DLSS. auto: выбор NVIDIA по режиму (K для DLAA, качества и баланса, M для производительности, L для ультрапроизводительности). J, K: модели-трансформеры; L, M: более новые трансформеры, чётче и с меньшими шлейфами, но тяжелее; E, F: устарели. Действует сразу; используется только при масштабировании DLSS.",
+    "setting.dlss_preset.label": "Пресет DLSS",
     "setting.exposure.about": "Сдвиг яркости готового кадра в EV (от -2.0 до +2.0 EV). Работает сразу без перезапуска.",
     "setting.exposure.label": "Экспозиция (EV)",
     "setting.first_person.about": "Вид от первого лица пешком и в авто (встроен в игру, но без штатной кнопки). Также переключается по F7. Только билд 1.0.2.1.",

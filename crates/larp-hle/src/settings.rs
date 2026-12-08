@@ -285,6 +285,15 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
+        // One of the option's own values, by its text (any case), or NGX's
+        // number for it; a preset NGX does not offer is refused.
+        Target::DlssPreset => {
+            let t = text.trim();
+            s.choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t) || t.parse::<f64>().is_ok_and(|n| n == c.value))
+                .map(|c| c.value)
+        }
         // One of the option's own values, by its text.
         Target::HudPlacement | Target::HudScale | Target::Reflex | Target::TaaScale => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
@@ -352,6 +361,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::TaaScale => larp_gpu::dlss::ask_taa_scale(value),
+        Target::DlssPreset => larp_gpu::dlss::ask_preset(value.map(|v| v as u32)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HudPlacement => larp_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
@@ -414,7 +424,9 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
-        Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::DlssPreset | Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => {
+            String::new()
+        }
     }
 }
 
@@ -976,6 +988,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
                 read(block, height_at, Kind::U32) as u32,
             )),
             Target::UpscalerScale
+            | Target::DlssPreset
             | Target::TaaScale
             | Target::Reflex
             | Target::Upscaler
@@ -1023,6 +1036,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 }
             }
             Target::UpscalerScale
+            | Target::DlssPreset
             | Target::TaaScale
             | Target::Reflex
             | Target::Upscaler
@@ -1373,5 +1387,37 @@ mod tests {
         assert_eq!(scale_from_env("0.75"), Some(("0.75".to_owned(), 0.75)));
         assert_eq!(scale_from_env("0.2"), None);
         assert_eq!(scale_from_env("junk"), None);
+    }
+
+    /// `dlss_preset` read from a variable of its own, as above.
+    fn preset_from_env(value: &str) -> Option<f64> {
+        const VAR: &str = "LARP_TEST_DLSS_PRESET";
+        let def = SETTINGS.iter().find(|s| s.target == Target::DlssPreset).unwrap();
+        let s = Setting { env: Some(VAR), ..*def };
+        // SAFETY: only this test reads or writes this variable.
+        unsafe { std::env::set_var(VAR, value) };
+        let got = env(&s).map(|(_, v)| v);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(VAR) };
+        got
+    }
+
+    /// The menu offers every preset NGX does (`larp_gpu::dlss::PRESETS`)
+    /// and nothing else; `LARP_DLSS_PRESET` takes a letter in any case,
+    /// `auto`, or NGX's number, and refuses a preset NGX no longer offers.
+    #[test]
+    fn the_dlss_preset_option_is_ngxs_presets_by_letter_or_number() {
+        let def = SETTINGS.iter().find(|s| s.target == Target::DlssPreset).unwrap();
+        let values: Vec<u32> = def.choices.iter().map(|c| c.value as u32).collect();
+        assert_eq!(values, larp_gpu::dlss::PRESETS);
+        assert_eq!(def.target.layer_default(), Some("M"));
+        assert_eq!(preset_from_env("M"), Some(13.0));
+        assert_eq!(preset_from_env(" k "), Some(11.0));
+        assert_eq!(preset_from_env("Auto"), Some(0.0));
+        assert_eq!(preset_from_env("0"), Some(0.0));
+        assert_eq!(preset_from_env("12"), Some(12.0));
+        for refused in ["A", "D", "G", "N", "O", "14", "1", "junk", ""] {
+            assert_eq!(preset_from_env(refused), None, "{refused:?}");
+        }
     }
 }

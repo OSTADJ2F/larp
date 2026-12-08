@@ -270,6 +270,8 @@
         "setting.directional_screen_space_shadow_quality.label": "Ombre screen-space del sole",
         "setting.directional_shadow_quality.about": "Qualità delle ombre del sole.",
         "setting.directional_shadow_quality.label": "Qualità delle ombre del sole",
+        "setting.dlss_preset.about": "Il modello usato da DLSS. auto: la scelta di NVIDIA per modalità (K per DLAA, qualità e bilanciato, M per prestazioni, L per ultra prestazioni). J, K: modelli transformer; L, M: modelli transformer più recenti, più nitidi e con meno ghosting, ma più pesanti; E, F: deprecati. Ha effetto subito; usato solo mentre DLSS esegue l'upscaling.",
+        "setting.dlss_preset.label": "Preset DLSS",
         "setting.exposure.about": "Scostamento della luminosità in tempo reale in EV per l'immagine finita (da -2,0 a +2,0 EV). Funziona subito, senza riavviare.",
         "setting.exposure.label": "Esposizione (EV)",
         "setting.first_person.about": "La vista dagli occhi del personaggio, a piedi e in guida (il gioco la ha, ma nessun controllo la raggiunge). Anche F7 la attiva. Solo versione del gioco 1.0.2.1.",

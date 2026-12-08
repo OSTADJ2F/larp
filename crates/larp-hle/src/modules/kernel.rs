@@ -238,6 +238,8 @@ pub extern "system" fn OutputDebugStringW(text: *const u16) {
 pub extern "C" fn exit(code: i32) -> ! {
     tracing::info!(code, from = %host::callers(), "title: exits");
     super::gameinput::shutdown();
+    // NGX let go for the host device, as NVIDIA's guide asks.
+    larp_gpu::dlss::shutdown();
     host::exit(code)
 }
 

@@ -270,6 +270,8 @@
         "setting.directional_screen_space_shadow_quality.label": "Sun screen-space shadows",
         "setting.directional_shadow_quality.about": "Quality of the sun's shadows.",
         "setting.directional_shadow_quality.label": "Sun shadow quality",
+        "setting.dlss_preset.about": "The model DLSS runs. auto: NVIDIA's choice per mode (K for DLAA, quality and balanced, M for performance, L for ultra performance). J, K: transformer models; L, M: newer transformer models, sharper and with less ghosting, costlier; E, F: deprecated. Changes at once; used only while DLSS upscales.",
+        "setting.dlss_preset.label": "DLSS preset",
         "setting.exposure.about": "Live brightness offset in EV for the finished picture (-2.0 to +2.0 EV). Works immediately without restarting.",
         "setting.exposure.label": "Exposure (EV)",
         "setting.first_person.about": "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too. Game build 1.0.2.1 only.",
