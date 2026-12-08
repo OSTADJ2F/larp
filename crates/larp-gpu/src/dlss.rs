@@ -140,7 +140,7 @@ const GRID: i32 = 16;
 /// Whether `upscaler` can answer in this run.
 fn ready(upscaler: u32) -> bool {
     match upscaler {
-        DLSS => ngx().is_some(),
+        DLSS => NGX.get().is_some(),
         FSR => crate::fsr::ready(crate::ffx::Library::Amd),
         DITTO => crate::fsr::ready(crate::ffx::Library::Ditto),
         _ => true,
@@ -675,8 +675,6 @@ pub(crate) type CreateFeature =
 pub(crate) type EvaluateFeature =
     unsafe extern "C" fn(list: *mut c_void, handle: *const c_void, params: *const Params, progress: *const c_void) -> u32;
 pub(crate) type ReleaseFeature = unsafe extern "C" fn(handle: *mut c_void) -> u32;
-/// `NVSDK_NGX_D3D12_Shutdown1(device)` (SDK API 0x15).
-type Shutdown1 = unsafe extern "C" fn(device: *mut c_void) -> u32;
 type LogCallback = unsafe extern "C" fn(message: *const u8, level: u32, feature: i32);
 
 /// `NVSDK_NGX_FeatureCommonInfo`.
@@ -825,8 +823,6 @@ pub(crate) struct Ngx {
     pub(crate) evaluate: EvaluateFeature,
     pub(crate) release: ReleaseFeature,
     pub(crate) layout: Layout,
-    /// `NVSDK_NGX_D3D12_Shutdown1`, where the core has it.
-    shutdown: Option<Shutdown1>,
     negate_jitter: bool,
 }
 
@@ -837,72 +833,21 @@ unsafe impl Sync for Ngx {}
 
 static NGX: OnceLock<Ngx> = OnceLock::new();
 
-/// NGX was shut down at the run's end ([`shutdown`]): it takes no more
-/// calls. Set under [`LOCK`].
-static SHUT_DOWN: AtomicBool = AtomicBool::new(false);
-
-/// NGX, once [`prepare`] made it ready, until [`shutdown`].
+/// NGX, once [`prepare`] made it ready. It is never shut down: NVIDIA's
+/// guide (5.6) has `NVSDK_NGX_D3D12_Shutdown1` called only once every
+/// feature is released with none of its work in flight, and the title
+/// never destroys its upscaler contexts before it ends, so the features
+/// made for them are alive at the run's end; called then, the core
+/// crashed inside itself. The process's end frees what NGX holds.
 pub(crate) fn ngx() -> Option<&'static Ngx> {
-    if SHUT_DOWN.load(Relaxed) { None } else { NGX.get() }
+    NGX.get()
 }
 
 /// NGX's calls are not thread-safe: every one goes under this.
 static LOCK: Mutex<()> = Mutex::new(());
 
-/// NGX's lock, for a call into it; none once NGX is shut down
-/// ([`shutdown`], checked under the lock), when no call may be made.
-pub(crate) fn lock() -> Option<std::sync::MutexGuard<'static, ()>> {
-    let held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    (!SHUT_DOWN.load(Relaxed)).then_some(held)
-}
-
-/// How long the run's end waits for the card and NGX ([`shutdown`]) before
-/// it ends without them.
-const SHUTDOWN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Shuts NGX down for the host device at the run's end, as NVIDIA's guide
-/// asks (`DLSS_Programming_Guide` 5.6, `NVSDK_NGX_D3D12_Shutdown1`): after
-/// the card has run what was sent to it (5.5: a feature's work must not
-/// be in flight), and under NGX's lock, so that no call of ours is inside
-/// NGX meanwhile. From then on [`ngx`] and [`lock`] answer none, so a
-/// feature let go later makes no call (the shutdown released it). Once;
-/// nothing where NGX was never made ready or the core has no such export.
-/// The work runs on a thread of its own and the run's end waits for it at
-/// most [`SHUTDOWN_DEADLINE`]: a card that does not finish does not keep
-/// the process from ending.
-pub fn shutdown() {
-    let Some(shutdown) = NGX.get().and_then(|ngx| ngx.shutdown) else { return };
-    if SHUT_DOWN.load(Relaxed) {
-        return;
-    }
-    let (done, wait) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new().name("larp NGX shutdown".to_owned()).spawn(move || {
-        let Some(host) = crate::host::host() else { return };
-        // What was sent runs first (`crate::host` settles every flight).
-        crate::host::settle_for_suspend();
-        let held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if SHUT_DOWN.swap(true, Relaxed) {
-            return;
-        }
-        // SAFETY: the core's export, with the device NGX was made ready on;
-        // no NGX call runs (the lock is held) or follows (the flag is set).
-        let result = unsafe { shutdown(host.device.as_raw()) };
-        drop(held);
-        let _ = done.send(result);
-    });
-    if spawned.is_err() {
-        return;
-    }
-    match wait.recv_timeout(SHUTDOWN_DEADLINE) {
-        Ok(result) if succeeded(result) => tracing::info!("DLSS: NGX shut down for the host device at the run's end"),
-        Ok(result) => tracing::warn!(result = %result_text(result), "DLSS: NGX's shutdown at the run's end failed"),
-        // (No host device, or shut down already: nothing was asked of NGX.)
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => tracing::warn!(
-            "DLSS: NGX was not shut down at the run's end: the card or NGX did not finish within {} s",
-            SHUTDOWN_DEADLINE.as_secs()
-        ),
-    }
+pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A UTF-16 string, terminated.
@@ -1182,11 +1127,6 @@ pub fn prepare() -> Result<String, String> {
     if let Some(why) = denied(init_result) {
         return Err(why);
     }
-    // Optional: an older core without it is never shut down.
-    // SAFETY: the core's export, of this signature (`nvsdk_ngx.h`).
-    let shutdown = export(module, c"NVSDK_NGX_D3D12_Shutdown1")
-        .ok()
-        .map(|f| unsafe { std::mem::transmute::<usize, Shutdown1>(f) });
     let negate_jitter = parse_negate_jitter(std::env::var("LARP_DLSS_JITTER").ok().as_deref());
     let _ = NGX.set(Ngx {
         capability: get_capability,
@@ -1196,7 +1136,6 @@ pub fn prepare() -> Result<String, String> {
         evaluate,
         release,
         layout,
-        shutdown,
         negate_jitter,
     });
     Ok(format!(
@@ -1284,9 +1223,8 @@ impl History {
 
 impl Drop for Feature {
     fn drop(&mut self) {
-        // After NGX's shutdown none is made: the shutdown released it.
-        let Some(ngx) = ngx() else { return };
-        let Some(_held) = lock() else { return };
+        let Some(ngx) = NGX.get() else { return };
+        let _held = lock();
         // SAFETY: a handle and a map from the core, used by nothing that is
         // still to run (every list that evaluated it held a share).
         unsafe {
@@ -1830,7 +1768,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     if let Some(fsr) = &ctx.fsr {
         return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
     }
-    let Some(ngx) = ngx() else { return FFX_ERROR };
+    let Some(ngx) = NGX.get() else { return FFX_ERROR };
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
     let mut code = FFX_ERROR;
     let mut ran = false;
@@ -1885,10 +1823,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             } else {
                 made_here = true;
                 crate::cardzones::own(list, CARD_UPSCALING);
-                let made = match lock() {
-                    Some(_held) => make_feature(ngx, ctx, raw, wanted_render, upscale, auto_exposure, preset),
-                    // NGX was shut down: the run is ending.
-                    None => None,
+                let made = {
+                    let _held = lock();
+                    make_feature(ngx, ctx, raw, wanted_render, upscale, auto_exposure, preset)
                 };
                 *refused = made.is_none().then_some(asked);
                 let feature = made.map(Arc::new);
@@ -1910,10 +1847,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         crate::cardzones::own(list, "layer: upscaler (DLSS)");
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         crate::cardzones::own(list, CARD_UPSCALING);
-        // NGX was shut down: the run is ending, nothing more is recorded.
-        let Some(held) = lock() else { return };
         let (result, reset) = {
-            let _held = held;
+            let _held = lock();
             if feature.history.skipped(dispatch) && !reset {
                 // Said for the first few: a release build counts resets nowhere else.
                 static SAID: AtomicU64 = AtomicU64::new(0);
