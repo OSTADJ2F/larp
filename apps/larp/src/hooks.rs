@@ -1978,6 +1978,59 @@ extern "system" fn fsr_render_size(fsr: usize, width: *mut i32, height: *mut i32
     h
 }
 
+/// TAA2's ratio callback as it was, and where its two ratios are in the
+/// TAA2 object.
+static TAA_RATIOS: AtomicUsize = AtomicUsize::new(0);
+static TAA_RATIO_AT: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+
+/// In place of `frame_upscaler_taa2_set_ratios(taa2)`: the function itself,
+/// which gives the title's own ratios (render at two thirds of the output,
+/// and on a Series X the TAA result at two thirds too, scaled to the
+/// output after), then, where the settings ask a render scale of the
+/// title's own upscaler (`scaling_mode`, `larp_gpu::dlss` `taa_ratios`),
+/// that render ratio and a result resolved at the whole output, so that
+/// TAA2 upsamples to the output itself as on a Series S.
+extern "system" fn taa_ratios(taa2: usize) {
+    // SAFETY: what the detour stored before this could be reached: the
+    // function as it was, which takes the TAA2 object and returns nothing.
+    let original: extern "system" fn(usize) = unsafe { std::mem::transmute(TAA_RATIOS.load(Ordering::Acquire)) };
+    original(taa2);
+    if let (Some((render, resolve)), Some(&(render_at, resolve_at))) = (larp_hle::dlss::taa_ratios(), TAA_RATIO_AT.get()) {
+        // SAFETY: the TAA2 object the title passed, its two f32 ratios at
+        // the offsets of this build's table, which the function has just
+        // written; read by its slots 10 and 11 right after this returns.
+        unsafe {
+            ((taa2 + render_at) as *mut f32).write_unaligned(render);
+            ((taa2 + resolve_at) as *mut f32).write_unaligned(resolve);
+        }
+    }
+}
+
+/// Detours TAA2's ratio callback in the image at `base`, so that the
+/// settings' render scale of the title's own upscaler reaches it; false if
+/// not placed, which leaves the title's own ratios. Call before the title
+/// runs.
+pub fn taa_scale(base: usize, mode: &larp_game::hooks::UpscalerMode) -> bool {
+    let _ = TAA_RATIO_AT.set((mode.taa_render_ratio, mode.taa_resolve_ratio));
+    let f = &mode.taa_ratios;
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`, and no title code runs yet.
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, taa_ratios as *const () as usize, &TAA_RATIOS) } {
+        Ok(()) => {
+            tracing::debug!("hook: frame_upscaler_taa2_set_ratios at title+{:#x}: the settings' render scale of TAA2", f.rva);
+            true
+        }
+        Err(e) => {
+            tracing::warn!(
+                "upscaler: frame_upscaler_taa2_set_ratios at title+{:#x} not placed: {e}; the title's own upscaler keeps \
+                 its own render scale",
+                f.rva
+            );
+            false
+        }
+    }
+}
+
 /// Detours only `frame_upscaler_pick_mode` in the image at `base` so that
 /// Series S falls back from FidelityFX (7) to the title's own TAA2 (6)
 /// when no PC upscaler is active (`LARP_UPSCALER=off` or none ready).

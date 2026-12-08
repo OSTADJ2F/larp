@@ -30,6 +30,12 @@ pub enum Target {
     /// The render size while an upscaler of ours answers the title's, as
     /// a part of the output size (`apps/larp` `fsr_render_size`).
     UpscalerScale,
+    /// The render size of the title's own temporal upscaler (TAA2) as a
+    /// part of the output size, its result then resolved at the whole
+    /// output (`apps/larp` `taa_ratios`); at default the title's own
+    /// ratios. The title's `scalingMode` field reaches neither: the
+    /// upscaler's ratios overwrite what it gives.
+    TaaScale,
     /// The driver's low latency mode (`larp_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
@@ -75,6 +81,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
+            Target::TaaScale => Some("2/3"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
             Target::HudPlacement => Some("centered"),
@@ -95,6 +102,7 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => true,
             Target::UpscalerScale
+            | Target::TaaScale
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
@@ -464,21 +472,24 @@ pub const SETTINGS: &[Setting] = &[
         key: "scaling_mode",
         page: Page::Picture,
         label: "Render scale (title's)",
-        about: "The title's own render size as a part of the output size; while DLSS or FSR upscales its size is used instead.",
-        // advancedGraphics.scalingMode: frame_render_ratio_by_mode_q.
-        target: field(0x594, Kind::I32),
+        about: "The title's own render size as a part of the output size; a value chosen also has its TAA upsample to the whole output, as on a Series S (at default the title's own: two thirds, and on a Series X a TAA result at two thirds, scaled to the output after). While DLSS or FSR upscales its size is used instead.",
+        // Not the title's advancedGraphics.scalingMode (+0x594): its ratio
+        // (frame_render_ratio_by_mode_q) is overwritten by the upscaler's
+        // own, so the layer gives TAA2 its ratios itself (Target::TaaScale).
+        // The texts are the field's, so a settings file keeps its value.
+        target: Target::TaaScale,
         choices: &[
-            c("1/1", 0.0),
-            c("1/2", 1.0),
-            c("2/3", 2.0),
-            c("3/4", 3.0),
-            c("4/5", 4.0),
-            c("5/6", 5.0),
-            c("7/8", 6.0),
-            c("9/10", 7.0),
-            c("11/12", 8.0),
-            c("14/15", 9.0),
-            c("29/30", 10.0),
+            c("1/1", 1.0),
+            c("1/2", 1.0 / 2.0),
+            c("2/3", 2.0 / 3.0),
+            c("3/4", 3.0 / 4.0),
+            c("4/5", 4.0 / 5.0),
+            c("5/6", 5.0 / 6.0),
+            c("7/8", 7.0 / 8.0),
+            c("9/10", 9.0 / 10.0),
+            c("11/12", 11.0 / 12.0),
+            c("14/15", 14.0 / 15.0),
+            c("29/30", 29.0 / 30.0),
         ],
         when: When::Reset,
         env: None,

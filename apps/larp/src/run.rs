@@ -430,6 +430,11 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
     use larp_hle::dlss;
     const DLL: &str = "amd_fidelityfx_loader_xbox";
     let mode = larp_game::hooks::hooks(hash).and_then(|h| h.upscaler_mode);
+    // The title's own upscaler's render scale, whichever answers: TAA2 runs
+    // where neither DLSS nor FSR does.
+    if let Some(mode) = mode {
+        crate::hooks::taa_scale(image.base(), &mode);
+    }
     if !dlss::wanted() {
         if let Some(mode) = mode {
             crate::hooks::upscaler_mode_pick_only(image.base(), &mode);

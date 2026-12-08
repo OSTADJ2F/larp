@@ -106,6 +106,17 @@ static TAKEN: AtomicU64 = AtomicU64::new(NOT_TAKEN);
 const NOT_TAKEN: u64 = u64::MAX;
 const UPSCALER_SHIFT: u32 = 32;
 
+/// The title's own temporal upscaler (TAA2): the render size asked for, as
+/// a part of the output size (an `f32`'s bits), or [`TITLE_TAA`] for the
+/// title's own ratios; and what its last frame reset took
+/// ([`taa_ratios`]), [`NOT_TAKEN_TAA`] until the title first asks.
+static ASKED_TAA: AtomicU32 = AtomicU32::new(TITLE_TAA);
+static TAKEN_TAA: AtomicU32 = AtomicU32::new(NOT_TAKEN_TAA);
+const TITLE_TAA: u32 = 0;
+const NOT_TAKEN_TAA: u32 = u32::MAX;
+/// The least render ratio TAA2 takes (its render size's clamp).
+const TAA_LEAST: f32 = 0.2;
+
 /// Why DLSS and FSR, by their number less one, cannot answer in this run.
 static MISSING: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
 
@@ -188,6 +199,56 @@ pub fn ask_scale(scale: f64) {
     ASKED_SCALE.store((scale as f32).to_bits(), Relaxed);
 }
 
+/// Asks for a render size of `scale` of the output size for the title's own
+/// temporal upscaler (TAA2), its result then resolved at the whole output
+/// ([`taa_ratios`]); `None` for the title's own ratios. From any thread,
+/// taken at the title's frame reset.
+pub fn ask_taa_scale(scale: Option<f64>) {
+    let bits = scale.map_or(TITLE_TAA, |s| (s as f32).to_bits());
+    ASKED_TAA.store(bits, Relaxed);
+}
+
+/// The ratios of the output TAA2 is given, as `bits` ([`ASKED_TAA`]) asks
+/// them: none for the title's own (two thirds, and on a Series X a result
+/// at two thirds too); else the render ratio, kept to what TAA2 takes, and
+/// a result resolved at the whole output, as the title's Series S branch
+/// has it, so that TAA2 upsamples to the output itself.
+fn taa_ratios_of(bits: u32) -> Option<(f32, f32)> {
+    let scale = f32::from_bits(bits);
+    (bits != TITLE_TAA && bits != NOT_TAKEN_TAA && scale.is_finite() && scale > 0.0)
+        .then(|| (scale.clamp(TAA_LEAST, 1.0), 1.0))
+}
+
+/// The ratios TAA2 is given (render, result), as the title was last told
+/// ([`taa_ratios_of`]): at its first ask what is asked, from then on what
+/// its last frame reset took ([`resetting`]). None: the title's own.
+pub fn taa_ratios() -> Option<(f32, f32)> {
+    let asked = ASKED_TAA.load(Relaxed);
+    let taken = match TAKEN_TAA.compare_exchange(NOT_TAKEN_TAA, asked, Relaxed, Relaxed) {
+        Ok(_) => asked,
+        Err(taken) => taken,
+    };
+    taa_ratios_of(taken)
+}
+
+/// A change of TAA2's render scale is taken while the title runs: its frame
+/// reset and the render thread's frames are hooked.
+pub fn taa_live() -> bool {
+    RESET_REQUEST.load(Relaxed) != 0 && RENDER_THREAD.load(Relaxed)
+}
+
+/// For the settings menu: when what is asked of TAA2 is taken, while it is
+/// not yet; empty with nothing to say.
+pub fn taa_status() -> String {
+    match TAKEN_TAA.load(Relaxed) {
+        taken if taken != NOT_TAKEN_TAA && taken != ASKED_TAA.load(Relaxed) => {
+            let key = if taa_live() { "status.waits_frame_reset" } else { "status.taken_next_start" };
+            larp_core::i18n::text(key).to_owned()
+        }
+        _ => String::new(),
+    }
+}
+
 /// The title's frame reset is hooked ([`resetting`] is called from it) and
 /// its request is the byte at `request`.
 pub fn reset_hooked(request: usize) {
@@ -265,7 +326,10 @@ fn taken() -> u64 {
 pub fn render_frame_begins() {
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
-    if request != 0 && taken != NOT_TAKEN && taken != asked_for() {
+    let taken_taa = TAKEN_TAA.load(Relaxed);
+    let upscaler_changed = taken != NOT_TAKEN && taken != asked_for();
+    let taa_changed = taken_taa != NOT_TAKEN_TAA && taken_taa != ASKED_TAA.load(Relaxed);
+    if request != 0 && (upscaler_changed || taa_changed) {
         // SAFETY: the title's global in its mapped image, a byte its own
         // code sets to 1 (`frame_reset_request`) and reads on its update
         // and render threads.
@@ -301,6 +365,20 @@ pub fn resetting() {
             scale = f32::from_bits(asked as u32),
             "upscaler: the settings' choice taken at the title's frame reset"
         );
+    }
+    let asked_taa = ASKED_TAA.load(Relaxed);
+    let was_taa = TAKEN_TAA.swap(asked_taa, Relaxed);
+    // (Said at a change, and at the start only where something is asked.)
+    if was_taa != asked_taa && (was_taa != NOT_TAKEN_TAA || asked_taa != TITLE_TAA) {
+        match taa_ratios_of(asked_taa) {
+            Some((render, resolve)) => tracing::info!(
+                render,
+                resolve,
+                "upscaler: the title's own (TAA2) render scale taken at the title's frame reset, its result resolved \
+                 at the output"
+            ),
+            None => tracing::info!("upscaler: the title's own (TAA2) ratios taken back at the title's frame reset"),
+        }
     }
 }
 
@@ -1822,6 +1900,30 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
     }
     code
+}
+
+#[cfg(test)]
+mod taa_tests {
+    use super::{NOT_TAKEN_TAA, TITLE_TAA, taa_ratios_of};
+
+    #[test]
+    fn the_titles_own_taa_ratios_are_left_alone_until_a_scale_is_asked() {
+        assert_eq!(taa_ratios_of(TITLE_TAA), None);
+        assert_eq!(taa_ratios_of(NOT_TAKEN_TAA), None);
+        for bad in [f32::NAN, f32::INFINITY, -0.5] {
+            assert_eq!(taa_ratios_of(bad.to_bits()), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_asked_taa_scale_renders_at_it_and_resolves_at_the_output() {
+        assert_eq!(taa_ratios_of(1.0f32.to_bits()), Some((1.0, 1.0)));
+        assert_eq!(taa_ratios_of((2.0f32 / 3.0).to_bits()), Some((2.0 / 3.0, 1.0)));
+        assert_eq!(taa_ratios_of(0.5f32.to_bits()), Some((0.5, 1.0)));
+        // Kept to what TAA2's render size takes (0.2 to 1).
+        assert_eq!(taa_ratios_of(0.1f32.to_bits()), Some((0.2, 1.0)));
+        assert_eq!(taa_ratios_of(1.5f32.to_bits()), Some((1.0, 1.0)));
+    }
 }
 
 #[cfg(test)]

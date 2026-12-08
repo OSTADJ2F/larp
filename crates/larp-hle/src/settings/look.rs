@@ -928,21 +928,35 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
     }
 }
 
+/// The render ratio TAA2 gives itself (`0x3F2AAAAB`).
+const TAA2_OWN_RATIO: f32 = 2.0 / 3.0;
+
+/// TAA2's render size for an output and a ratio, as its render size
+/// function makes it: each side times the ratio in `f32`, truncated.
+fn taa2_render_size((w, h): (u32, u32), ratio: f32) -> (u32, u32) {
+    ((w as f32 * ratio) as u32, (h as f32 * ratio) as u32)
+}
+
+#[cfg(test)]
+#[test]
+fn taa2_render_sizes_are_the_titles_truncated_products() {
+    // The title's own two thirds: 1440p at a 4K output, 960p at 1440p.
+    assert_eq!(taa2_render_size((3840, 2160), TAA2_OWN_RATIO), (2560, 1440));
+    assert_eq!(taa2_render_size((2560, 1440), TAA2_OWN_RATIO), (1706, 960));
+    assert_eq!(taa2_render_size((2560, 1440), 1.0), (2560, 1440));
+    assert_eq!(taa2_render_size((1920, 1080), 0.5), (960, 540));
+}
+
 /// The render size of a value of the render scale or of the upscaler's mode,
 /// after its name: "2/3 · 1280 × 720".
 fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> String {
     let (w, h) = output_size(s);
     let size = match opt.def.key {
+        // At default the title's own two thirds (`larp_game::settings`
+        // `Target::TaaScale`).
         "scaling_mode" => {
-            let i = match pick {
-                Some(i) => Some(i),
-                None => opt.title.map(|v| v as usize),
-            };
-            i.and_then(|i| opt.def.choices.get(i)).and_then(|c| {
-                let (a, b) = c.text.split_once('/')?;
-                let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?);
-                Some(((w as f64 * a / b).round() as u32, (h as f64 * a / b).round() as u32))
-            })
+            let ratio = pick.and_then(|i| opt.def.choices.get(i)).map_or(TAA2_OWN_RATIO, |c| c.value as f32);
+            Some(taa2_render_size((w, h), ratio))
         }
         "upscaler_mode" => {
             let r = match &opt.env {
