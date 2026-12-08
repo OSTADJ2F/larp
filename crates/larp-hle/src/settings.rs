@@ -295,7 +295,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                 .map(|c| c.value)
         }
         // One of the option's own values, by its text.
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::TaaScale => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::TaaScale | Target::JitterPattern => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
         // to each frame, 3 two, 4 three, 5 four, 6 five.
         Target::FrameGeneration => match text.trim() {
@@ -362,6 +362,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::TaaScale => larp_gpu::dlss::ask_taa_scale(value),
         Target::DlssPreset => larp_gpu::dlss::ask_preset(value.map(|v| v as u32)),
+        Target::JitterPattern => larp_gpu::dlss::ask_halton(value == Some(1.0)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HudPlacement => larp_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
@@ -424,7 +425,7 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
-        Target::DlssPreset | Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => {
+        Target::DlssPreset | Target::JitterPattern | Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => {
             String::new()
         }
     }
@@ -989,6 +990,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             )),
             Target::UpscalerScale
             | Target::DlssPreset
+            | Target::JitterPattern
             | Target::TaaScale
             | Target::Reflex
             | Target::Upscaler
@@ -1037,6 +1039,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             }
             Target::UpscalerScale
             | Target::DlssPreset
+            | Target::JitterPattern
             | Target::TaaScale
             | Target::Reflex
             | Target::Upscaler
@@ -1419,5 +1422,17 @@ mod tests {
         for refused in ["A", "D", "G", "N", "O", "14", "1", "junk", ""] {
             assert_eq!(preset_from_env(refused), None, "{refused:?}");
         }
+    }
+
+    /// The jitter pattern is the layer's own: the title's R2 at default, or
+    /// Halton, by its text in `settings.ini`.
+    #[test]
+    fn the_jitter_pattern_option_is_the_titles_r2_or_halton() {
+        let def = SETTINGS.iter().find(|s| s.key == "jitter_pattern").unwrap();
+        assert_eq!(def.target, Target::JitterPattern);
+        assert!(!def.target.in_block());
+        assert_eq!(def.target.layer_default(), Some("R2"));
+        let choices: Vec<(&str, f64)> = def.choices.iter().map(|c| (c.text, c.value)).collect();
+        assert_eq!(choices, [("R2", 0.0), ("Halton", 1.0)]);
     }
 }

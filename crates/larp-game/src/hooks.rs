@@ -392,6 +392,12 @@ pub struct UpscalerMode {
     pub pick: Function,
     /// Offset in the image of `g_frame_upscaler_caps` (a byte is enough).
     pub caps: usize,
+    /// Offset in the image of the FidelityFX object's byte that says it
+    /// jitters by its own R2 sequence (1, as its constructor sets it): its
+    /// jitter callback (slot 8) reads it each frame, and at 0 asks
+    /// FidelityFX's jitter query for the frame's offset instead (Halton,
+    /// as the layer answers it). Nothing else writes it.
+    pub fsr_own_jitter: usize,
     /// `frame_upscaler_fsr_render_size(fsr, *width, *height, output width,
     /// output height)`, the FidelityFX object's render size: the output
     /// size times 0.6667 when the device class is 6, times 1.0 otherwise.
@@ -1799,6 +1805,8 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[6],
         },
         caps: 0x7B9_846C,
+        // The FidelityFX object (+0x7B98E08), its byte +0x149.
+        fsr_own_jitter: 0x7B9_8F51,
         render_size: Function {
             rva: 0x28E_F680,
             // push r14, rsi, rdi, rbx.

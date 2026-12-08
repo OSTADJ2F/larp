@@ -1011,6 +1011,48 @@ fn preset() -> u32 {
     PRESET.load(Relaxed)
 }
 
+/// The title's byte that has its FidelityFX object jitter by its own R2
+/// sequence (1) or by what the jitter query answers (0: [`query`]'s Halton,
+/// or AMD's runtime's on FSR), once `apps/larp` gave it
+/// ([`own_jitter_at`]); and whether the settings ask for Halton
+/// ([`ask_halton`]).
+static OWN_JITTER_AT: AtomicUsize = AtomicUsize::new(0);
+static HALTON: AtomicBool = AtomicBool::new(false);
+
+/// The title keeps whether its FidelityFX object jitters by its own R2
+/// sequence in the byte at `address` (`apps/larp`, once the layer answers
+/// the FidelityFX path); the settings' pattern goes there from now on.
+pub fn own_jitter_at(address: usize) {
+    OWN_JITTER_AT.store(address, Relaxed);
+    put_jitter_pattern();
+}
+
+/// Asks for Halton jitter on the FidelityFX path (the sequence DLSS is
+/// trained on) in place of the title's own R2 sequence; from any thread,
+/// taken at the title's next frame.
+pub fn ask_halton(halton: bool) {
+    HALTON.store(halton, Relaxed);
+    put_jitter_pattern();
+}
+
+/// Puts the pattern asked for in the title's byte, where it is known. The
+/// title's constructor sets the byte to 1 when the title starts, before it
+/// makes any FidelityFX context, so each new context puts it again
+/// ([`create_context`]).
+fn put_jitter_pattern() {
+    let at = OWN_JITTER_AT.load(Relaxed);
+    if at != 0 {
+        // SAFETY: a byte of the title's data (`apps/larp`, from this build's
+        // table) that only its constructor writes and its jitter callback
+        // reads, once per frame: either value is one it reads.
+        unsafe { (at as *mut u8).write_volatile(u8::from(!HALTON.load(Relaxed))) };
+    }
+}
+
+fn jitter_pattern_name() -> &'static str {
+    if HALTON.load(Relaxed) { "Halton (asked of the upscaler)" } else { "the title's own R2" }
+}
+
 fn preset_name(preset: u32) -> String {
     match preset {
         0 => "NVIDIA's for the mode".to_owned(),
@@ -1385,8 +1427,11 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0,
         max_render = format_args!("{}x{}", ctx.max_render[0], ctx.max_render[1]),
         max_upscale = format_args!("{}x{}", ctx.max_upscale[0], ctx.max_upscale[1]),
+        jitter = jitter_pattern_name(),
         "upscaler: the title made its FidelityFX context"
     );
+    // The title's constructor set its own jitter at its start.
+    put_jitter_pattern();
     // SAFETY: the title's slot for the context.
     unsafe { context.write(Box::into_raw(Box::new(ctx)).cast()) };
     code
@@ -1922,6 +1967,29 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
     }
     code
+}
+
+#[cfg(test)]
+mod jitter_pattern_tests {
+    use super::{ask_halton, own_jitter_at, put_jitter_pattern};
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+    /// The pattern asked for goes in the title's byte (0 Halton, 1 its own
+    /// R2), and again over the constructor's 1 when a context is made.
+    #[test]
+    fn the_jitter_pattern_is_put_in_the_titles_byte() {
+        static BYTE: AtomicU8 = AtomicU8::new(1);
+        own_jitter_at(BYTE.as_ptr() as usize);
+        assert_eq!(BYTE.load(Relaxed), 1);
+        ask_halton(true);
+        assert_eq!(BYTE.load(Relaxed), 0);
+        // The title's constructor at its start, then a context made.
+        BYTE.store(1, Relaxed);
+        put_jitter_pattern();
+        assert_eq!(BYTE.load(Relaxed), 0);
+        ask_halton(false);
+        assert_eq!(BYTE.load(Relaxed), 1);
+    }
 }
 
 #[cfg(test)]

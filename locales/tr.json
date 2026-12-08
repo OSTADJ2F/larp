@@ -302,6 +302,8 @@
         "setting.hud_scale.label": "HUD ölçeği",
         "setting.imposter_quality.about": "Uzak nesneler için düz yedek modellerin (imposter) kalitesi.",
         "setting.imposter_quality.label": "Imposter kalitesi",
+        "setting.jitter_pattern.about": "DLSS veya FSR ölçeklerken oyunun işlemede kullandığı alt piksel jitter'ı. R2: oyunun kendi deseni. Halton: DLSS'in eğitildiği desen (FSR de kullanır), ölçekleyiciden istenir. Hemen geçerli olur; yalnızca DLSS veya FSR ölçeklerken kullanılır.",
+        "setting.jitter_pattern.label": "Jitter deseni",
         "setting.language.about": "Menü, performans paneli ve danışman dili. Hemen etkili olur.",
         "setting.language.label": "Dil",
         "setting.lens_flares_screen_res_div_exponent.about": "Mercek parlaması çözünürlüğü, ekranın ikinin kuvvetine bölümü.",
