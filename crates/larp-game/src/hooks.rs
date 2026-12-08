@@ -405,6 +405,20 @@ pub struct UpscalerMode {
     /// Offset in the image of `g_frame_reset_request`, the byte the
     /// title's settings set to 1 to have the frame reset run.
     pub reset_request: usize,
+    /// `frame_upscaler_taa2_set_ratios(taa2)`, slot 9 of the title's own
+    /// temporal upscaler's (TAA2, mode 6) table, reached only from the
+    /// size dispatch of `frame_reset_cb_output_render_size`, just before
+    /// slots 10 and 11 make the render size and the size the TAA result
+    /// is resolved at from two ratios of the output: it sets the render
+    /// ratio to 0.6667 and the result's to the larger of 0.6667 and
+    /// 1.0 on a Series S, 0.6667 on any other device. On a Series X the
+    /// TAA result is therefore two thirds of the output too, scaled to the
+    /// output after; the console's `scalingMode` reaches neither ratio.
+    pub taa_ratios: Function,
+    /// Offsets in the TAA2 object of those two ratios (f32 each): the
+    /// render ratio (slot 10 clamps it to 0.2 to 1) and the result's.
+    pub taa_render_ratio: usize,
+    pub taa_resolve_ratio: usize,
 }
 
 /// The textures the card writes and the title's CPU reads by address
@@ -1792,6 +1806,14 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[],
         },
         reset_request: 0x75D_E420,
+        taa_ratios: Function {
+            rva: 0x28F_1E70,
+            // push rsi; sub rsp, 20h.
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
+        taa_render_ratio: 0x90,
+        taa_resolve_ratio: 0x94,
     }),
     // sub rsp, 28h; mov dl, 1.
     bvh_alloc: Some(Function { rva: 0x56A_BF90, entry: &[0x48, 0x83, 0xEC, 0x28, 0xB2, 0x01], rip_relative: &[] }),
