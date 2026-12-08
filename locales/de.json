@@ -305,6 +305,8 @@
         "setting.hud_scale.label": "HUD-Skalierung",
         "setting.imposter_quality.about": "Qualität von Impostern (flache Platzhalter für ferne Objekte).",
         "setting.imposter_quality.label": "Imposter-Qualität",
+        "setting.jitter_pattern.about": "Das Subpixel-Jitter, mit dem das Spiel rendert, während DLSS oder FSR hochskaliert. R2: das eigene Muster des Spiels. Halton: das Muster, mit dem DLSS trainiert wurde (FSR nutzt es auch), vom Upscaler erfragt. Wirkt sofort; nur genutzt, während DLSS oder FSR hochskaliert.",
+        "setting.jitter_pattern.label": "Jitter-Muster",
         "setting.language.about": "Anzeigesprache für Menü, Leistungs-Overlay und Berater. Wirkt sofort.",
         "setting.language.label": "Sprache",
         "setting.lens_flares_screen_res_div_exponent.about": "Auflösung der Blendenflecke als Zweierpotenz-Teilung des Bildschirms.",

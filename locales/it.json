@@ -302,6 +302,8 @@
         "setting.hud_scale.label": "Scala dell'HUD",
         "setting.imposter_quality.about": "Qualità degli imposter (sagome piatte per gli oggetti lontani).",
         "setting.imposter_quality.label": "Qualità degli imposter",
+        "setting.jitter_pattern.about": "Il jitter sub-pixel con cui il gioco esegue il rendering mentre DLSS o FSR eseguono l'upscaling. R2: lo schema proprio del gioco. Halton: lo schema su cui è stato addestrato DLSS (lo usa anche FSR), richiesto all'upscaler. Ha effetto subito; usato solo mentre DLSS o FSR eseguono l'upscaling.",
+        "setting.jitter_pattern.label": "Schema di jitter",
         "setting.language.about": "Lingua di visualizzazione per il menu, l'overlay prestazioni e l'advisor. Ha effetto subito.",
         "setting.language.label": "Lingua",
         "setting.lens_flares_screen_res_div_exponent.about": "Risoluzione dei lens flare, come divisione dello schermo per una potenza di due.",

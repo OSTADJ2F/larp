@@ -305,6 +305,8 @@
         "setting.hud_scale.label": "HUD 缩放",
         "setting.imposter_quality.about": "远景平面替代体（Imposter）的品质。",
         "setting.imposter_quality.label": "远景替代体品质",
+        "setting.jitter_pattern.about": "DLSS 或 FSR 放大时游戏渲染所用的子像素抖动。R2：游戏自带的模式。Halton：DLSS 训练所用的模式（FSR 也使用它），由放大器提供。立即生效；仅在 DLSS 或 FSR 放大时使用。",
+        "setting.jitter_pattern.label": "抖动模式",
         "setting.language.about": "菜单、性能面板与诊断提示的显示语言。修改后立即生效。",
         "setting.language.label": "语言",
         "setting.lens_flares_screen_res_div_exponent.about": "镜头光晕分辨率，按屏幕的 2 的幂次缩放。",

@@ -305,6 +305,8 @@
         "setting.hud_scale.label": "Échelle du HUD",
         "setting.imposter_quality.about": "Qualité des imposteurs (substituts plats pour objets lointains).",
         "setting.imposter_quality.label": "Qualité imposteurs",
+        "setting.jitter_pattern.about": "Le jitter sous-pixel avec lequel le jeu fait son rendu pendant que DLSS ou FSR met l'image à l'échelle. R2 : le motif propre au jeu. Halton : le motif sur lequel DLSS a été entraîné (FSR l'utilise aussi), demandé à l'upscaler. Prend effet immédiatement ; utilisé seulement pendant que DLSS ou FSR met l'image à l'échelle.",
+        "setting.jitter_pattern.label": "Motif de jitter",
         "setting.language.about": "Langue d'affichage du menu, de l'overlay de performance et du conseiller. Effet immédiat.",
         "setting.language.label": "Langue",
         "setting.lens_flares_screen_res_div_exponent.about": "Résolution des reflets optiques, en division par puissance de deux.",

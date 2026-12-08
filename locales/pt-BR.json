@@ -301,6 +301,8 @@
         "setting.hud_scale.label": "Escala do HUD",
         "setting.imposter_quality.about": "Qualidade dos impostores (substitutos planos para objetos distantes).",
         "setting.imposter_quality.label": "Qualidade de impostores",
+        "setting.jitter_pattern.about": "O jitter de subpixel com que o jogo renderiza enquanto o DLSS ou o FSR fazem o upscaling. R2: o padrão próprio do jogo. Halton: o padrão com que o DLSS foi treinado (o FSR também o usa), pedido ao upscaler. Vale na hora; usado só enquanto o DLSS ou o FSR fazem o upscaling.",
+        "setting.jitter_pattern.label": "Padrão de jitter",
         "setting.language.about": "Idioma de exibição do menu, da sobreposição de desempenho e do advisor. Entra em vigor imediatamente.",
         "setting.language.label": "Idioma",
         "setting.lens_flares_screen_res_div_exponent.about": "Resolução dos reflexos de lente, reduzida em potência de dois em relação à tela.",

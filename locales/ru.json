@@ -299,6 +299,8 @@
     "setting.hud_scale.label": "Масштаб HUD",
     "setting.imposter_quality.about": "Качество импостеров (плоских замен для далёких объектов).",
     "setting.imposter_quality.label": "Качество импостеров",
+    "setting.jitter_pattern.about": "Субпиксельный джиттер, с которым игра рендерит кадр, пока DLSS или FSR масштабирует изображение. R2: собственный шаблон игры. Halton: шаблон, на котором обучали DLSS (FSR тоже его использует), запрашивается у апскейлера. Применяется сразу; используется, только пока DLSS или FSR масштабирует изображение.",
+    "setting.jitter_pattern.label": "Шаблон джиттера",
     "setting.language.about": "Язык интерфейса меню, оверлея производительности и советника. Применяется сразу.",
     "setting.language.label": "Язык / Language",
     "setting.lens_flares_screen_res_div_exponent.about": "Разрешение бликов линз как деление экрана на степень двойки.",

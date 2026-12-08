@@ -33,6 +33,9 @@ pub enum Target {
     /// The DLSS model NGX runs while DLSS answers (`larp_gpu::dlss`
     /// `ask_preset`): NGX's preset number, 0 for NVIDIA's per mode.
     DlssPreset,
+    /// The sub-pixel jitter sequence on the FidelityFX path (`larp_gpu::dlss`
+    /// `ask_halton`): 0 the title's own R2, 1 Halton.
+    JitterPattern,
     /// The render size of the title's own temporal upscaler (TAA2) as a
     /// part of the output size, its result then resolved at the whole
     /// output (`apps/larp` `taa_ratios`); at default the title's own
@@ -85,6 +88,7 @@ impl Target {
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
             Target::DlssPreset => Some("M"),
+            Target::JitterPattern => Some("R2"),
             Target::TaaScale => Some("2/3"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
@@ -107,6 +111,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => true,
             Target::UpscalerScale
             | Target::DlssPreset
+            | Target::JitterPattern
             | Target::TaaScale
             | Target::Reflex
             | Target::Upscaler
@@ -367,6 +372,19 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("LARP_DLSS_PRESET"),
+    },
+    Setting {
+        key: "jitter_pattern",
+        page: Page::Picture,
+        label: "Jitter pattern",
+        about: "The sub-pixel jitter the game renders with while DLSS or FSR upscales. R2: the game's own pattern. Halton: the pattern DLSS was trained on (FSR uses it too), asked of the upscaler. Changes at once; used only while DLSS or FSR upscales.",
+        // The title's FidelityFX object jitters by its own R2 sequence;
+        // Halton is what the layer's jitter query answers (`larp_gpu::dlss`
+        // `ask_halton`, AMD's runtime on FSR). Taken at the next frame.
+        target: Target::JitterPattern,
+        choices: &[c("R2", 0.0), c("Halton", 1.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "upscaler_sharpening",

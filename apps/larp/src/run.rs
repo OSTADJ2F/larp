@@ -500,6 +500,9 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
         tracing::debug!("hook: {symbol} (LARP_UPSCALER)");
     }
     if crate::hooks::upscaler_mode(image.base(), &mode) {
+        // The settings' jitter pattern on the FidelityFX path, which the
+        // layer's query answers from now on.
+        dlss::own_jitter_at(image.base() + mode.fsr_own_jitter);
         // Frame generation goes by the upscaler dispatch's inputs.
         crate::hooks::camera_source(hash, image.base());
         // Each generator's answer: NGX's where DLSS's prepare made it

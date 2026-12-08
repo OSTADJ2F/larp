@@ -302,6 +302,8 @@
         "setting.hud_scale.label": "HUD scale",
         "setting.imposter_quality.about": "Quality of imposters (flat stand-ins for distant objects).",
         "setting.imposter_quality.label": "Imposter quality",
+        "setting.jitter_pattern.about": "The sub-pixel jitter the game renders with while DLSS or FSR upscales. R2: the game's own pattern. Halton: the pattern DLSS was trained on (FSR uses it too), asked of the upscaler. Changes at once; used only while DLSS or FSR upscales.",
+        "setting.jitter_pattern.label": "Jitter pattern",
         "setting.language.about": "Display language for the menu, performance overlay and advisor. Takes effect immediately.",
         "setting.language.label": "Language",
         "setting.lens_flares_screen_res_div_exponent.about": "Resolution of lens flares, as a power-of-two division of the screen.",
