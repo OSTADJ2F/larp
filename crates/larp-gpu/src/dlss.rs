@@ -1153,6 +1153,8 @@ static FAILED: AtomicU64 = AtomicU64::new(0);
 static RESETS: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static NO_EXPOSURE: AtomicU64 = AtomicU64::new(0);
+/// Since the last report: evaluations given the title's reactive mask.
+static MASKED: AtomicU64 = AtomicU64::new(0);
 static QUERIES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// The last dispatch's render and output size.
 static SIZES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
@@ -1585,6 +1587,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
     let (color, depth, vectors, exposure, out) =
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
+    // The title's reactive mask (where FidelityFX takes the current frame
+    // over the history: particles, glass, animated surfaces), written by
+    // its mask pass and stated as that pass left it.
+    let reactive = resource(crate::fsr::REACTIVE_AT);
+    let reactive_state: u32 = read(desc, crate::fsr::REACTIVE_AT + crate::fsr::STATE_IN_RESOURCE);
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
     if ctx.fsr.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
         jitter = [-jitter[0], -jitter[1]];
@@ -1622,6 +1629,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 pre_exposure,
                 reset,
                 exposure_given = !exposure.is_null(),
+                reactive_given = !reactive.is_null(),
                 upscaler = if ctx.fsr.is_some() { "FSR" } else { "DLSS" },
                 "upscaler: the title's first upscaler dispatch"
             );
@@ -1715,6 +1723,19 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             return;
         };
         crate::cardzones::own(list, "layer: upscaler (DLSS)");
+        // The reactive mask, moved to a shader read where the title left it
+        // otherwise (as `crate::fsr` moves it) and back after DLSS: DLSS
+        // takes it as its bias toward the current colour, which means the
+        // same (1 the current frame, 0 the history).
+        let mask_moved = crate::resource::host_side(reactive)
+            .and_then(|_| crate::fsr::read_transition(reactive_state));
+        if let Some((from, to)) = mask_moved {
+            crate::barriers::title_transition(list, reactive as usize, u32::MAX, from, to);
+        }
+        let mask = input(list, reactive);
+        if mask.is_some() {
+            MASKED.fetch_add(1, Relaxed);
+        }
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         crate::cardzones::own(list, CARD_UPSCALING);
         let (result, reset) = {
@@ -1735,6 +1756,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_resource(c"Depth", depth);
             map.set_resource(c"MotionVectors", vectors);
             map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
+            map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", mask.unwrap_or(std::ptr::null_mut()));
             map.set_f32(c"Jitter.Offset.X", jitter[0]);
             map.set_f32(c"Jitter.Offset.Y", jitter[1]);
             map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
@@ -1751,6 +1773,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             feature.history.evaluated(dispatch, result);
             (result, reset)
         };
+        if let Some((from, to)) = mask_moved {
+            crate::barriers::title_transition(list, reactive as usize, u32::MAX, to, from);
+        }
         // NGX left the list in a state of its own.
         state.after_foreign(list);
         // The list's run needs the feature: released only after it.
@@ -1897,7 +1922,8 @@ pub(crate) fn report(frames: f64) {
     let fsr = crate::fsr::report(frames);
     tracing::debug!(
         "  upscaler (LARP_UPSCALER) per frame: DLSS {:.2} evaluated, {:.2} failed, {:.2} resets, {:.2} dispatches \
-         with nothing recorded (no host list or resource), {:.2} without an exposure texture; {fsr}; queries {:.2} \
+         with nothing recorded (no host list or resource), {:.2} without an exposure texture, {:.2} with the title's \
+         reactive mask; {fsr}; queries {:.2} \
          phase counts, {:.2} jitters, {:.2} memory, {:.2} other; jitter passed {jitter}; pre-exposure passed {pre}; \
          last render {}x{}, output {}x{}; since the start {} DLSS features made, {} released, {} mode picks answered \
          with FidelityFX",
@@ -1906,6 +1932,7 @@ pub(crate) fn report(frames: f64) {
         per(&RESETS),
         per(&SKIPPED),
         per(&NO_EXPOSURE),
+        per(&MASKED),
         per(&QUERIES[0]),
         per(&QUERIES[1]),
         per(&QUERIES[2]),
