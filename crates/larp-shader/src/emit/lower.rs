@@ -5168,6 +5168,8 @@ impl<'a> Lower<'a> {
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
         if !rtz {
+            // The nearest-even branches below are kept as the reference this
+            // conversion-free form must match; `rne_tests` compares them.
             return self.f16_bits_rne(f);
         }
         let c = self.cur;
@@ -5271,6 +5273,8 @@ impl<'a> Lower<'a> {
         let k13 = k(self, 13 << 23);
         let cb = self.s.m.bin(c, Bin::Add, cb, k13);
         let (af, cf) = (self.as_float(ac), self.as_float(cb));
+        // This add must stay a plain, flagless fadd: fast-math flags or a
+        // (a + C) - C fold would break the exact rounding below.
         let s = self.s.m.bin(c, Bin::Add, af, cf);
         let s = self.as_int(s);
         let step = k(self, F16_RNE_STEP);
@@ -5296,7 +5300,6 @@ impl<'a> Lower<'a> {
         let sign = self.s.m.bin(c, Bin::Add, sign, mk);
         self.s.m.bin(c, Bin::Add, h, sign)
     }
-
 
     /// `(a >> off[4:0]) & ((1 << width) - 1)`, sign-extended from the field's
     /// top bit when `signed`; widths from 32 on take every bit. A signed

@@ -1493,7 +1493,6 @@ mod gpu {
         }
     }
 
-
     /// `v_cvt_f16_f32` (to nearest even) through the emitter, on the hardware adapter and
     /// WARP: the conversion-free lowering (`lower.rs` `f16_bits_rne`) gives the bits of its
     /// CPU model (which `rne_tests` holds to the bit path) for every f16 tie and its
@@ -1529,7 +1528,6 @@ mod gpu {
                 wrong.push(format!("{label}: {x:#010x} -> {:#06x}, want {want:#06x}", got & 0xFFFF));
             }
         });
-        assert!(wrong.is_empty(), "{}", wrong.join("
-"));
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
