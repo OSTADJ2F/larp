@@ -428,7 +428,7 @@ fn available_dlss() -> Result<u32, String> {
     if CAMERA_SOURCE.get().is_none() {
         return Err(NO_CAMERA_HOOK.to_owned());
     }
-    let _held = crate::dlss::lock().ok_or("NGX was shut down")?;
+    let _held = crate::dlss::lock();
     let mut caps = std::ptr::null_mut();
     // SAFETY: the core's export; it writes the map's pointer.
     let result = unsafe { (ngx.capability)(&mut caps) };
@@ -1167,9 +1167,8 @@ struct NgxFeature {
 
 impl Drop for NgxFeature {
     fn drop(&mut self) {
-        // After NGX's shutdown none is made: the shutdown released it.
         let Some(ngx) = crate::dlss::ngx() else { return };
-        let Some(_held) = crate::dlss::lock() else { return };
+        let _held = crate::dlss::lock();
         // SAFETY: a handle and a map from the core; every list of ours that
         // evaluated the feature has run ([`Presenting::retire`], or waited
         // for when frame generation goes off: [`switch`]).
@@ -1618,7 +1617,7 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
 /// `render`.
 fn make_ngx(list: &ID3D12GraphicsCommandList, picture: (u32, u32, i32), render: [u32; 2]) -> Option<NgxFeature> {
     let ngx = crate::dlss::ngx()?;
-    let _held = crate::dlss::lock()?;
+    let _held = crate::dlss::lock();
     let mut params = std::ptr::null_mut();
     // SAFETY: the export; it writes the map's pointer.
     let result = unsafe { (ngx.allocate)(&mut params) };
@@ -1681,8 +1680,7 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     let [right, up, forward, at] = view.axes();
     let (width, height) = (inputs.render[0].max(1) as f32, inputs.render[1].max(1) as f32);
     let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
-    // NGX was shut down: the run is ending.
-    let Some(_held) = crate::dlss::lock() else { return 0xBAD0_0000 };
+    let _held = crate::dlss::lock();
     map.set_resource(c"DLSSG.Backbuffer", e.pictures.kept.as_raw());
     map.set_resource(c"DLSSG.MVecs", inputs.copies.vectors.as_raw());
     map.set_resource(c"DLSSG.Depth", inputs.copies.depth.as_raw());
