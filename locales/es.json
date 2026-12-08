@@ -271,6 +271,8 @@
         "setting.directional_screen_space_shadow_quality.label": "Sombras del sol en pantalla",
         "setting.directional_shadow_quality.about": "Calidad de las sombras del sol.",
         "setting.directional_shadow_quality.label": "Calidad de sombras del sol",
+        "setting.dlss_preset.about": "El modelo que usa DLSS. auto: la elección de NVIDIA según el modo (K para DLAA, calidad y equilibrado, M para rendimiento, L para ultrarrendimiento). J, K: modelos transformer; L, M: modelos transformer más nuevos, más nítidos y con menos ghosting, pero más costosos; E, F: obsoletos. Se aplica al instante; solo se usa mientras DLSS escala la imagen.",
+        "setting.dlss_preset.label": "Preset de DLSS",
         "setting.exposure.about": "Ajuste de brillo en directo en EV de la imagen final (-2,0 a +2,0 EV). Funciona al momento sin reiniciar.",
         "setting.exposure.label": "Exposición (EV)",
         "setting.first_person.about": "La vista desde los ojos del personaje, a pie y conduciendo (el título la tiene, pero ningún control la alcanza). F7 también la activa. Solo build 1.0.2.1.",

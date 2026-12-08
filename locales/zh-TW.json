@@ -272,6 +272,8 @@
         "setting.directional_screen_space_shadow_quality.label": "太陽螢幕陰影",
         "setting.directional_shadow_quality.about": "太陽陰影品質。",
         "setting.directional_shadow_quality.label": "太陽陰影品質",
+        "setting.dlss_preset.about": "DLSS 使用的模型。auto：由 NVIDIA 依模式選擇（DLAA、品質與平衡用 K，效能用 M，超級效能用 L）。J、K：Transformer 模型；L、M：較新的 Transformer 模型，更清晰、殘影更少，但負擔較大；E、F：已棄用。立即生效；僅在 DLSS 放大時使用。",
+        "setting.dlss_preset.label": "DLSS 預設",
         "setting.exposure.about": "成品畫面的即時亮度 EV 偏移（-2.0 到 +2.0 EV），無需重啟立即生效。",
         "setting.exposure.label": "曝光 (EV)",
         "setting.first_person.about": "以角色視角觀看，步行和駕駛時皆可（遊戲內建但沒有按鍵可開啟）。也可按 F7 切換。僅限遊戲版本 1.0.2.1。",

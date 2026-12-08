@@ -273,6 +273,8 @@
         "setting.directional_screen_space_shadow_quality.label": "Sonnen-SS-Schatten",
         "setting.directional_shadow_quality.about": "Qualität der Sonnenschatten.",
         "setting.directional_shadow_quality.label": "Sonnenschatten",
+        "setting.dlss_preset.about": "Das Modell, das DLSS verwendet. auto: NVIDIAs Wahl je Modus (K für DLAA, Qualität und Ausgewogen, M für Leistung, L für Ultra-Leistung). J, K: Transformer-Modelle; L, M: neuere Transformer-Modelle, schärfer und mit weniger Geisterbildern, aber aufwendiger; E, F: veraltet. Wirkt sofort; nur genutzt, während DLSS hochskaliert.",
+        "setting.dlss_preset.label": "DLSS-Voreinstellung",
         "setting.exposure.about": "Live-Helligkeitskorrektur in EV für das fertige Bild (-2,0 bis +2,0 EV). Wirkt sofort.",
         "setting.exposure.label": "Belichtung (EV)",
         "setting.first_person.about": "Sicht aus den Augen der Figur, zu Fuß und im Fahrzeug (im Spiel vorhanden, aber ohne Taste). F7 schaltet sie ebenfalls um. Nur Spielversion 1.0.2.1.",
