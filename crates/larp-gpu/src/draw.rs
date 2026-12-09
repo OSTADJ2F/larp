@@ -4309,12 +4309,13 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        // Ahead of the bind, which marks the program's own card time.
+        if crate::dlssrr::armed() {
+            self.ray_reconstruction_anchor(list, p);
+        }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
-        }
-        if crate::dlssrr::asked() {
-            self.ray_reconstruction_anchor(list, p);
         }
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
@@ -4352,7 +4353,7 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        if crate::dlssrr::asked() {
+        if crate::dlssrr::armed() {
             self.ray_reconstruction_hit(list, p);
         }
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
@@ -4360,8 +4361,9 @@ impl State {
 
     /// Ray Reconstruction's guide buffers are made from the title's G-buffer
     /// as read by the one program that reads it whole (`crate::dlssrr`): at
-    /// that program's dispatch, bound, the views its table has where the
-    /// G-buffer is expected are handed over, to be copied ahead of it.
+    /// that program's dispatch, before its bind, the views its table has
+    /// where the G-buffer is expected are handed over, to be copied ahead of
+    /// it.
     fn ray_reconstruction_anchor(&self, list: &HostList, p: &HostPipeline) {
         let Some(stage) = p.stages.first() else { return };
         let Some((slot, entries)) = crate::dlssrr::anchor_entries(&stage.shader.hash) else { return };
@@ -4374,7 +4376,7 @@ impl State {
     fn ray_reconstruction_hit(&self, list: &HostList, p: &HostPipeline) {
         let Some(stage) = p.stages.first() else { return };
         let Some((slot, entry)) = crate::dlssrr::hit_writer(&stage.shader.hash) else { return };
-        crate::dlssrr::after_hit_writer(list, self.compute_view(stage, slot, entry));
+        crate::dlssrr::after_hit_writer(list, &stage.shader.hash, self.compute_view(stage, slot, entry));
     }
 
     /// The view at entry `entry` of the table the bound compute root

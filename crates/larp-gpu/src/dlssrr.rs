@@ -172,11 +172,40 @@ pub(crate) fn able() -> bool {
     asked() && available().is_ok() && GIVEN_UP.get().is_none()
 }
 
-/// Whether a dispatch at render-to-output ratio `ratio` is evaluated by Ray
-/// Reconstruction: [`able`], a mode it lists ([`rr_mode`]), and the
-/// title's G-buffer seen for this frame ([`guides::seen`]).
-pub(crate) fn wanted_for(ratio: f32) -> bool {
-    able() && rr_mode(ratio).is_some() && guides::seen()
+/// Whether the hooks that gather Ray Reconstruction's inputs run
+/// (`crate::draw`): set at each FidelityFX dispatch ([`arm`]).
+static ARMED: AtomicBool = AtomicBool::new(false);
+/// The render size of the last FidelityFX dispatch that armed them, width
+/// and height in one (`u32` each).
+static RENDER: AtomicU64 = AtomicU64::new(0);
+
+/// Whether Ray Reconstruction is to be evaluated at a dispatch: [`able`], on
+/// a context DLSS answers (not FSR's or DittoSR's), at a render-to-output
+/// ratio `ratio` of a mode it lists ([`rr_mode`]).
+pub(crate) fn armed_for(able: bool, dlss_context: bool, ratio: f32) -> bool {
+    able && dlss_context && rr_mode(ratio).is_some()
+}
+
+/// At each FidelityFX dispatch (`crate::dlss` `dispatch`): whether Ray
+/// Reconstruction is to be evaluated at it ([`armed_for`]); the hooks that
+/// copy its inputs run from here on only while so ([`armed`]), so nothing is
+/// copied where it cannot run (another vendor, FSR, ultra quality, given up).
+pub(crate) fn arm(dlss_context: bool, render: [u32; 2], output: [u32; 2]) -> bool {
+    let armed = armed_for(able(), dlss_context, render[0] as f32 / output[0].max(1) as f32);
+    ARMED.store(armed, Relaxed);
+    RENDER.store(u64::from(render[0]) | u64::from(render[1]) << 32, Relaxed);
+    armed
+}
+
+/// Whether the input hooks run ([`arm`]).
+pub(crate) fn armed() -> bool {
+    ARMED.load(Relaxed)
+}
+
+/// The render size of the last dispatch [`arm`] saw.
+pub(crate) fn render_size() -> [u32; 2] {
+    let v = RENDER.load(Relaxed);
+    [v as u32, (v >> 32) as u32]
 }
 
 /// The perf-quality value of a render-to-output ratio, for the modes Ray
@@ -296,42 +325,64 @@ static LAST: Mutex<Option<(Made, u64)>> = Mutex::new(None);
 /// A last evaluation older than this many frames is not "running".
 const STALE_FRAMES: u64 = 120;
 
+/// Why NGX refused the last feature asked of it, until one is made.
+static REFUSAL: Mutex<Option<String>> = Mutex::new(None);
+
 /// For the settings menu and the upscaler's status: what runs, or why
 /// Ray Reconstruction does not.
 pub fn status() -> String {
-    let dlss = crate::dlss::upscaler() == crate::dlss::DLSS;
     let now = crate::frame::current();
     let last = LAST
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .filter(|&(_, frame)| now.saturating_sub(frame) <= STALE_FRAMES)
         .map(|(made, _)| made);
-    status_of(asked(), available(), guides::given_up(), GIVEN_UP.get().map(String::as_str), dlss, last)
+    let refused = REFUSAL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    status_of(&Said {
+        asked: asked(),
+        dlss: crate::dlss::upscaler() == crate::dlss::DLSS,
+        available: available(),
+        guides_given_up: guides::given_up(),
+        given_up: GIVEN_UP.get().map(String::as_str),
+        refused: refused.as_deref(),
+        last,
+    })
+}
+
+/// What [`status`] reads.
+#[derive(Clone, Copy)]
+struct Said<'a> {
+    asked: bool,
+    /// DLSS answers the title's upscaler.
+    dlss: bool,
+    available: Result<(), &'a str>,
+    guides_given_up: Option<&'a str>,
+    given_up: Option<&'a str>,
+    /// NGX's refusal of the feature last asked.
+    refused: Option<&'a str>,
+    /// The last evaluation, if it is recent.
+    last: Option<Made>,
 }
 
 /// [`status`] from what it reads.
-fn status_of(
-    asked: bool,
-    available: Result<(), &str>,
-    guides_given_up: Option<&str>,
-    given_up: Option<&str>,
-    dlss: bool,
-    last: Option<Made>,
-) -> String {
+fn status_of(s: &Said) -> String {
     use larp_core::i18n::{format, text};
-    if !asked {
+    if !s.asked {
         return text("status.rr_off").to_owned();
     }
-    if !dlss {
+    if !s.dlss {
         return text("status.rr_needs_dlss").to_owned();
     }
-    if let Err(why) = available.and(guides_given_up.map_or(Ok(()), Err)) {
+    if let Err(why) = s.available.and(s.guides_given_up.map_or(Ok(()), Err)) {
         return format("status.rr_not_available", &[&why]);
     }
-    if let Some(why) = given_up {
+    if let Some(why) = s.given_up {
         return format("status.rr_given_up", &[&why]);
     }
-    match last {
+    if let Some(why) = s.refused.filter(|_| s.last.is_none()) {
+        return format("status.rr_refused", &[&why]);
+    }
+    match s.last {
         Some(m) => format(
             "status.rr_running",
             &[
@@ -364,6 +415,74 @@ pub(crate) struct Inputs {
     pub(crate) dispatch: u64,
     pub(crate) planes: [f32; 2],
     pub(crate) fov: f32,
+}
+
+/// What became of an upscaler dispatch Ray Reconstruction was armed for.
+#[derive(Clone, Copy)]
+pub(crate) enum Outcome {
+    /// Evaluated: with the G-buffer of the frame before (`late`), with a
+    /// specular hit distance and its matrices (`hit`).
+    Evaluated { late: bool, hit: bool },
+    /// No copy of the G-buffer for the frame: Super Resolution ran.
+    NoGuides,
+}
+
+/// What the armed dispatches had since the last report.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Tally {
+    evaluated: u64,
+    late: u64,
+    no_hit: u64,
+    no_guides: u64,
+}
+
+impl Tally {
+    pub(crate) fn add(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Evaluated { late, hit } => {
+                self.evaluated += 1;
+                self.late += u64::from(late);
+                self.no_hit += u64::from(!hit);
+            }
+            Outcome::NoGuides => self.no_guides += 1,
+        }
+    }
+
+    pub(crate) fn dispatches(&self) -> u64 {
+        self.evaluated + self.no_guides
+    }
+
+    /// The report's line, with the copies (G-buffer, hit distance) and
+    /// features (made, released) since the start.
+    pub(crate) fn line(&self, copies: [u64; 2], features: [u64; 2]) -> String {
+        format!(
+            "{} evaluated ({} with last frame's G-buffer, {} without a hit distance), {} without a G-buffer (Super \
+             Resolution ran); since the start {} G-buffer copies, {} hit distance copies, features {} made, {} released",
+            self.evaluated, self.late, self.no_hit, self.no_guides, copies[0], copies[1], features[0], features[1]
+        )
+    }
+}
+
+/// Armed dispatches before the first report and between the next ones.
+const REPORT_FIRST: u64 = 300;
+const REPORT_EVERY: u64 = 1800;
+
+/// Counts a dispatch's outcome; a line in the log at [`REPORT_FIRST`] armed
+/// dispatches and then every [`REPORT_EVERY`] (what Gate A's run is read by).
+fn tally(outcome: Outcome) {
+    static TALLY: Mutex<(Tally, bool)> = Mutex::new((Tally { evaluated: 0, late: 0, no_hit: 0, no_guides: 0 }, false));
+    let mut held = TALLY.lock().unwrap_or_else(|e| e.into_inner());
+    let (tally, reported) = &mut *held;
+    tally.add(outcome);
+    if tally.dispatches() >= if *reported { REPORT_EVERY } else { REPORT_FIRST } {
+        tracing::info!(
+            "Ray Reconstruction, last {} armed dispatches: {}",
+            tally.dispatches(),
+            tally.line(guides::copies(), [CREATED.load(Relaxed), RELEASED.load(Relaxed)])
+        );
+        *tally = Tally::default();
+        *reported = true;
+    }
 }
 
 /// What the card's time in the feature's making and evaluation goes under
@@ -465,6 +584,7 @@ fn make_feature(ngx: &Ngx, list: *mut c_void, ffx_flags: u32, made: Made, qualit
         return None;
     }
     CREATED.fetch_add(1, Relaxed);
+    *REFUSAL.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let optimal = optimal_render(ngx, made.output, quality);
     tracing::info!(
         render = format_args!("{}x{}", made.render[0], made.render[1]),
@@ -487,8 +607,10 @@ fn make_feature(ngx: &Ngx, list: *mut c_void, ffx_flags: u32, made: Made, qualit
     Some(Feature { handle: handle as usize, params: params as usize, history: History::default(), made })
 }
 
-/// A creation that failed: said once (Super Resolution runs instead).
+/// A creation that failed: kept for the status, said once (Super
+/// Resolution runs instead).
 fn refused_once(what: &str, result: u32) {
+    *REFUSAL.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{what}: {}", result_text(result)));
     static SAID: AtomicBool = AtomicBool::new(false);
     if !SAID.swap(true, Relaxed) {
         tracing::warn!(
@@ -518,6 +640,11 @@ pub(crate) fn evaluate(
 ) -> Option<(u32, bool)> {
     let _zone = larp_tracy::zone!("upscaler: ray reconstruction");
     let quality = rr_mode(inputs.render[0] as f32 / inputs.upscale[0].max(1) as f32)?;
+    let asked = Made { render: inputs.render, output: inputs.upscale, preset: preset() };
+    // A feature NGX refused for the same is not asked again, nor its inputs made.
+    if *slot.refused.lock().unwrap_or_else(|e| e.into_inner()) == Some(asked) {
+        return None;
+    }
     let depth_inverted = inputs.ffx_flags & FFX_DEPTH_INVERTED != 0;
     // The camera's matrices at this dispatch, if the title's record is its camera.
     let camera = crate::dlssfg::view_matrices(inputs.planes, inputs.fov, depth_inverted);
@@ -529,9 +656,20 @@ pub(crate) fn evaluate(
             );
         }
     }
-    let guides = guides::record(list, state, inputs.render, inputs.depth, depth_inverted, camera.as_ref())?;
+    let Some(guides) = guides::record(list, state, inputs.render, inputs.depth, depth_inverted, camera.as_ref()) else {
+        tally(Outcome::NoGuides);
+        return None;
+    };
+    if guides.hit_distance.is_none() {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(
+                "Ray Reconstruction: evaluated without a specular hit distance; the reflections' spatial filter was not \
+                 seen this frame (reflections off or another path; said once, counted in the report)"
+            );
+        }
+    }
     crate::cardzones::own(list, CARD_RAY_RECONSTRUCTION);
-    let asked = Made { render: inputs.render, output: inputs.upscale, preset: preset() };
     let raw = list.list.as_raw();
     let mut made_here = false;
     let (feature, old) = {
@@ -621,6 +759,8 @@ pub(crate) fn evaluate(
     list.hold(Box::new(feature));
     if succeeded(result) {
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((made, crate::frame::current()));
+        let hit = guides.hit_distance.is_some() && camera.is_some();
+        tally(Outcome::Evaluated { late: guides.late, hit });
     } else {
         give_up(format!("its evaluation failed ({})", result_text(result)));
     }
@@ -718,24 +858,64 @@ mod hit_distance_tests {
 
 #[cfg(test)]
 mod status_tests {
-    use super::{Made, status_of};
+    use super::{Made, Outcome, Said, Tally, armed_for, status_of};
 
     #[test]
     fn the_status_says_what_runs_or_why_nothing_does() {
         let made = Made { render: [1488, 832], output: [2560, 1440], preset: 6 };
-        assert!(status_of(false, Ok(()), None, None, true, Some(made)).starts_with("Off"));
-        let s = status_of(true, Ok(()), None, None, false, None);
+        let on = Said {
+            asked: true,
+            dlss: true,
+            available: Ok(()),
+            guides_given_up: None,
+            given_up: None,
+            refused: None,
+            last: None,
+        };
+        assert!(status_of(&Said { asked: false, last: Some(made), ..on }).starts_with("Off"));
+        let s = status_of(&Said { dlss: false, ..on });
         assert!(s.contains("DLSS"), "{s}");
-        let s = status_of(true, Err("needs driver 580.0 or newer"), None, None, true, None);
+        let s = status_of(&Said { available: Err("needs driver 580.0 or newer"), ..on });
         assert!(s.contains("580.0"), "{s}");
-        let s = status_of(true, Ok(()), None, Some("its evaluation failed (0xbad00004)"), true, Some(made));
+        let s = status_of(&Said { given_up: Some("its evaluation failed (0xbad00004)"), last: Some(made), ..on });
         assert!(s.contains("0xbad00004"), "{s}");
-        let s = status_of(true, Ok(()), Some("G-buffer target GB1 is not a plain 8-bit RGBA texture"), None, true, None);
+        let s = status_of(&Said { guides_given_up: Some("G-buffer target GB1 is not a plain 8-bit RGBA texture"), ..on });
         assert!(s.contains("GB1"), "{s}");
-        let s = status_of(true, Ok(()), None, None, true, Some(made));
+        // NGX's refusal is named, not taken for a wait.
+        let s = status_of(&Said { refused: Some("0xbad00007 (FeatureNotSupported)"), ..on });
+        assert!(s.contains("0xbad00007") && s.contains("NGX"), "{s}");
+        let s = status_of(&Said { last: Some(made), ..on });
         assert!(s.contains('F') && s.contains("1488x832") && s.contains("2560x1440"), "{s}");
-        let s = status_of(true, Ok(()), None, None, true, None);
+        let s = status_of(&on);
         assert!(s.contains("G-buffer"), "{s}");
+    }
+
+    #[test]
+    fn the_hooks_are_armed_only_where_ray_reconstruction_can_run() {
+        assert!(armed_for(true, true, 0.58));
+        assert!(armed_for(true, true, 1.0));
+        // Not able (off, unavailable on this machine, given up).
+        assert!(!armed_for(false, true, 0.58));
+        // An FSR or DittoSR context.
+        assert!(!armed_for(true, false, 0.58));
+        // Ultra quality, no mode of Ray Reconstruction's.
+        assert!(!armed_for(true, true, 0.77));
+    }
+
+    #[test]
+    fn the_report_counts_what_each_dispatch_had() {
+        let mut t = Tally::default();
+        t.add(Outcome::Evaluated { late: false, hit: true });
+        t.add(Outcome::Evaluated { late: true, hit: false });
+        t.add(Outcome::NoGuides);
+        t.add(Outcome::Evaluated { late: false, hit: true });
+        assert_eq!(t.dispatches(), 4);
+        let line = t.line([5, 3], [1, 0]);
+        for part in ["3 evaluated", "1 with last frame's G-buffer", "1 without a G-buffer", "1 without a hit distance",
+            "5 G-buffer copies", "3 hit distance copies", "1 made", "0 released"]
+        {
+            assert!(line.contains(part), "{part}: {line}");
+        }
     }
 }
 

@@ -1082,12 +1082,18 @@ pub fn ask_halton(halton: bool) {
 pub(crate) fn put_jitter_pattern() {
     let at = OWN_JITTER_AT.load(Relaxed);
     if at != 0 {
-        let byte = jitter_byte(HALTON.load(Relaxed), crate::dlssrr::able());
+        let byte = jitter_byte(HALTON.load(Relaxed), rr_jitter(crate::dlssrr::able(), upscaler()));
         // SAFETY: a byte of the title's data (`apps/larp`, from this build's
         // table) that only its constructor writes and its jitter callback
         // reads, once per frame: either value is one it reads.
         unsafe { (at as *mut u8).write_volatile(byte) };
     }
+}
+
+/// Whether Ray Reconstruction has the jitter (Halton): it is able and DLSS
+/// answers the title's upscaler (with FSR or DittoSR it never runs).
+fn rr_jitter(able: bool, upscaler: u32) -> bool {
+    able && upscaler == DLSS
 }
 
 /// The title's byte for its jitter: 1 its own R2 sequence, 0 the query's
@@ -1098,7 +1104,11 @@ fn jitter_byte(halton: bool, rr: bool) -> u8 {
 }
 
 fn jitter_pattern_name() -> &'static str {
-    if HALTON.load(Relaxed) || crate::dlssrr::able() { "Halton (asked of the upscaler)" } else { "the title's own R2" }
+    if HALTON.load(Relaxed) || rr_jitter(crate::dlssrr::able(), upscaler()) {
+        "Halton (asked of the upscaler)"
+    } else {
+        "the title's own R2"
+    }
 }
 
 fn preset_name(preset: u32) -> String {
@@ -1908,6 +1918,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         pre_exposure,
         frame_ms,
     );
+    // Ray Reconstruction's input hooks run while it is to be evaluated.
+    let armed = crate::dlssrr::arm(ctx.fsr.is_none(), render, upscale);
     if let Some(fsr) = &ctx.fsr {
         return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
     }
@@ -1938,8 +1950,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         if exposure.is_none() {
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
-        let ratio = render[0] as f32 / upscale[0].max(1) as f32;
-        let rr = if crate::dlssrr::wanted_for(ratio) {
+        let rr = if armed {
             crate::dlssrr::evaluate(
                 ngx,
                 &ctx.rr,
@@ -2290,6 +2301,16 @@ mod tests {
         for render in [853, 1280, 1488, 1712, 1968, 2560] {
             assert_eq!(phases(render, 2560, false), phase_count(render, 2560), "{render}");
         }
+    }
+
+    #[test]
+    fn halton_is_forced_only_while_dlss_upscales_with_ray_reconstruction_able() {
+        use super::{DLSS, DITTO, FSR, OWN, rr_jitter};
+        assert!(rr_jitter(true, DLSS));
+        for other in [OWN, FSR, DITTO] {
+            assert!(!rr_jitter(true, other), "{other}");
+        }
+        assert!(!rr_jitter(false, DLSS));
     }
 
     #[test]

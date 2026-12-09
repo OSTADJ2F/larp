@@ -405,7 +405,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "ray_reconstruction",
         page: Page::Picture,
         label: "DLSS Ray Reconstruction",
-        about: "NVIDIA's denoising upscaler in place of DLSS upscaling: it also cleans ray-traced reflections, shadows and lighting. Modes performance, balanced, quality, ultra performance and native; ultra quality stays with DLSS upscaling. Costs more GPU time than DLSS (about 4 ms at 1440p performance on an RTX 4070) and about 270 MB more video memory, and forces Halton jitter. Changes at once; used only while DLSS upscales.",
+        about: "NVIDIA's denoising upscaler in place of DLSS upscaling: it also cleans ray-traced reflections, shadows and lighting. Modes performance, balanced, quality, ultra performance and native; ultra quality stays with DLSS upscaling. Costs more GPU time and video memory than DLSS upscaling, and forces Halton jitter. Changes at once; used only while DLSS upscales.",
         // `larp_gpu::dlssrr`: evaluated at the FidelityFX dispatch in place
         // of DLSS's Super Resolution, with guide buffers of the layer's.
         target: Target::RayReconstruction,

@@ -98,6 +98,36 @@ pub(crate) struct Guides {
     pub(crate) normals_roughness: *mut c_void,
     /// The specular hit distance, where the frame's reflections gave one.
     pub(crate) hit_distance: Option<*mut c_void>,
+    /// Made from the frame before's G-buffer.
+    pub(crate) late: bool,
+}
+
+/// The format the pass reads a hit distance texture of `format` through:
+/// floats only (a typeless one as floats); none for any other.
+pub(crate) fn hit_view_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+    match format {
+        DXGI_FORMAT_R16G16B16A16_TYPELESS | DXGI_FORMAT_R16G16B16A16_FLOAT => Some(DXGI_FORMAT_R16G16B16A16_FLOAT),
+        DXGI_FORMAT_R32G32B32A32_TYPELESS | DXGI_FORMAT_R32G32B32A32_FLOAT => Some(DXGI_FORMAT_R32G32B32A32_FLOAT),
+        DXGI_FORMAT_R16G16_TYPELESS | DXGI_FORMAT_R16G16_FLOAT => Some(DXGI_FORMAT_R16G16_FLOAT),
+        DXGI_FORMAT_R32G32_TYPELESS | DXGI_FORMAT_R32G32_FLOAT => Some(DXGI_FORMAT_R32G32_FLOAT),
+        DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R16_FLOAT => Some(DXGI_FORMAT_R16_FLOAT),
+        DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R32_FLOAT => Some(DXGI_FORMAT_R32_FLOAT),
+        _ => None,
+    }
+}
+
+/// Whether a texture its writer just wrote is in a layout the hit
+/// distance's copy may start from: unordered access, or common. Any other
+/// is a stale reading (the writer's barrier is in a list not submitted).
+pub(crate) fn hit_copy_layout(layout: u32) -> bool {
+    layout == crate::barriers::LAYOUT_UNORDERED_ACCESS || layout == crate::barriers::LAYOUT_COMMON
+}
+
+/// Whether a texture of `size` is a quarter-resolution one (half each side,
+/// rounded either way) for a render size of `render`.
+pub(crate) fn quarter_of(size: (u64, u32), render: [u32; 2]) -> bool {
+    let half = |side: u32, of: u32| of != 0 && (side == of / 2 || side == of.div_ceil(2));
+    u32::try_from(size.0).is_ok_and(|w| half(w, render[0])) && half(size.1, render[1])
 }
 
 /// What a G-buffer copy is for an upscaler dispatch of a render frame.
@@ -134,7 +164,13 @@ impl Stamps {
         }
     }
 
+    /// Whether a copy was made in frame `now` already.
+    pub(crate) fn stamped(&self, now: u64) -> bool {
+        self.anchor == Some(now)
+    }
+
     /// Whether frame `now` has a copy to use.
+    #[cfg(test)]
     pub(crate) fn seen(&self, now: u64) -> bool {
         self.peek(now) != Take::None
     }
@@ -221,9 +257,15 @@ static GIVEN_UP: OnceLock<String> = OnceLock::new();
 /// Since the start: copies at the anchor, passes, late copies used, upscaler
 /// dispatches with no copy to use.
 static COPIED: AtomicU64 = AtomicU64::new(0);
+static HIT_COPIED: AtomicU64 = AtomicU64::new(0);
 static PASSES: AtomicU64 = AtomicU64::new(0);
 static REUSED: AtomicU64 = AtomicU64::new(0);
 static MISSED: AtomicU64 = AtomicU64::new(0);
+
+/// Since the start: copies of the G-buffer and of the hit distance.
+pub(crate) fn copies() -> [u64; 2] {
+    [COPIED.load(Relaxed), HIT_COPIED.load(Relaxed)]
+}
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -238,11 +280,6 @@ fn give_up(why: String) {
 /// Why the guides cannot be made in this run, if so.
 pub(crate) fn given_up() -> Option<&'static str> {
     GIVEN_UP.get().map(String::as_str)
-}
-
-/// Whether this frame has a copy of the title's G-buffer to make guides of.
-pub(crate) fn seen() -> bool {
-    GIVEN_UP.get().is_none() && held(&ANCHOR_STATE).stamps.seen(crate::dlss::render_frame())
 }
 
 /// A texture of ours, made in [`REST`].
@@ -353,6 +390,16 @@ pub(crate) fn at_anchor(list: &HostList, views: [Option<View>; 3]) {
     let mut anchor = held(&ANCHOR_STATE);
     let set = (now & 1) as usize;
     let sources = [&h0.texture, &h1.texture, &h2.texture];
+    {
+        // The copy is ordered after the G-buffer's writes by the title's own
+        // barrier into a shader read layout, which the layer widens to the
+        // copy's read (`crate::barriers`): which layout they are in, once.
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            let layouts = [&h0, &h1, &h2].map(|h| list.layout_now(h));
+            tracing::info!(?layouts, "Ray Reconstruction: the G-buffer's layouts at its first copy (1 generic read)");
+        }
+    }
     let Some(copies) = copy_set(&host.device, &sources, anchor.sets[set].as_ref()) else { return };
     anchor.sets[set] = Some(copies.clone());
     crate::cardzones::own(list, CARD_COPY);
@@ -398,32 +445,53 @@ const CARD_HIT: &str = "layer: DLSS ray reconstruction's copy of the hit distanc
 /// `view` is the view its table has where it writes the hit distance. The
 /// texture is copied into this frame's copy of ours, recorded into `list`,
 /// from the layout the dispatch left it in and back, and the copy stamped.
-pub(crate) fn after_hit_writer(list: &HostList, view: Option<View>) {
+pub(crate) fn after_hit_writer(list: &HostList, hash: &str, view: Option<View>) {
     if GIVEN_UP.get().is_some() {
         return;
     }
-    let said = |why: &str| {
+    let said = |why: String| {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
-            tracing::info!(why, "Ray Reconstruction: no specular hit distance from the reflections (said once)");
+            tracing::info!(why, "Ray Reconstruction: a spatial filter's hit distance is not taken (said once)");
         }
     };
     let Some(View::Unordered(r, _, _)) = view else {
-        said("the spatial filter's view is no unordered view of a texture object");
+        said(format!("{hash}: its view is no unordered view of a texture object"));
         return;
     };
     let Some(theirs) = crate::resource::host_copy(r as This) else { return };
-    let Some(layout) = list.layout_now(&theirs) else {
-        said("the hit distance texture has more than one subresource");
+    // SAFETY: a live resource.
+    let desc = unsafe { theirs.texture.GetDesc() };
+    let render = crate::dlssrr::render_size();
+    if !quarter_of((desc.Width, desc.Height), render) || hit_view_format(desc.Format).is_none() {
+        said(format!(
+            "{hash}: its texture is {}x{} in format {}, not a float texture of a quarter of the render size {}x{}",
+            desc.Width, desc.Height, desc.Format.0, render[0], render[1]
+        ));
+        return;
+    }
+    let now = crate::dlss::render_frame();
+    let mut hit = held(&HIT_STATE);
+    // One a frame: the first quarter-size writer's (the title's opaque,
+    // glass and water reflections may each have one).
+    if hit.stamps.stamped(now) {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(
+                hash,
+                "Ray Reconstruction: a second spatial filter in a frame; the frame's first is the hit distance (said once)"
+            );
+        }
+        return;
+    }
+    let layout = list.layout_now(&theirs);
+    let Some(layout) = layout.filter(|&l| hit_copy_layout(l)) else {
+        said(format!("{hash}: its texture's layout is {layout:?}, not the unordered access its dispatch leaves"));
         return;
     };
     let Some(host) = crate::host::host() else { return };
-    // SAFETY: a live resource.
-    let desc = unsafe { theirs.texture.GetDesc() };
     let key = (desc.Width, desc.Height, desc.MipLevels, desc.Format.0);
-    let now = crate::dlss::render_frame();
     let set = (now & 1) as usize;
-    let mut hit = held(&HIT_STATE);
     let ours = match hit.sets[set].as_ref().filter(|(_, k)| *k == key) {
         Some((t, _)) => t.clone(),
         None => {
@@ -454,6 +522,7 @@ pub(crate) fn after_hit_writer(list: &HostList, view: Option<View>) {
     list.hold(Box::new(theirs));
     hit.stamps.anchored(now);
     hit.set = set;
+    HIT_COPIED.fetch_add(1, Relaxed);
 }
 
 /// Views in our heap, used as a ring: a pass writes nine (five shader
@@ -658,18 +727,21 @@ pub(crate) fn record(
     if GIVEN_UP.get().is_some() {
         return None;
     }
-    let copies = {
+    let (copies, late) = {
         let mut anchor = held(&ANCHOR_STATE);
-        match anchor.stamps.take(crate::dlss::render_frame()) {
+        let late = match anchor.stamps.take(crate::dlss::render_frame()) {
             Take::None => {
                 MISSED.fetch_add(1, Relaxed);
                 return None;
             }
-            Take::Reused => REUSED.fetch_add(1, Relaxed),
-            Take::Fresh => 0,
+            Take::Reused => {
+                REUSED.fetch_add(1, Relaxed);
+                true
+            }
+            Take::Fresh => false,
         };
         let set = anchor.set;
-        anchor.sets[set].clone()?
+        (anchor.sets[set].clone()?, late)
     };
     // The frame's hit distance, as its G-buffer's copy.
     let hit = {
@@ -733,7 +805,8 @@ pub(crate) fn record(
         host.device.CreateShaderResourceView(depth, Some(&srv(depth_format)), cpu(3));
         match &hit {
             Some(texture) => {
-                let format = crate::mvfg::read_format(texture.GetDesc().Format);
+                // (A float format: checked at the copy.)
+                let format = hit_view_format(texture.GetDesc().Format).unwrap_or(DXGI_FORMAT_R16G16B16A16_FLOAT);
                 host.device.CreateShaderResourceView(texture, Some(&srv(format)), cpu(4));
             }
             // A null view: the shader reads none (`F_HIT`).
@@ -761,12 +834,61 @@ pub(crate) fn record(
         specular: outputs[1].as_raw(),
         normals_roughness: outputs[2].as_raw(),
         hit_distance: hit.is_some().then(|| outputs[3].as_raw()),
+        late,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Constants, Stamps, Take, anchor_entries, gbuffer_formats, hit_writer};
+    use super::{Constants, Stamps, Take, anchor_entries, gbuffer_formats, hit_copy_layout, hit_view_format, hit_writer, quarter_of};
+
+    #[test]
+    fn only_a_float_hit_distance_is_read() {
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        for (given, read) in [
+            (DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT),
+            (DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R16G16B16A16_FLOAT),
+            (DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT),
+            (DXGI_FORMAT_R32G32B32A32_TYPELESS, DXGI_FORMAT_R32G32B32A32_FLOAT),
+            (DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT),
+            (DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R16_FLOAT),
+        ] {
+            assert_eq!(hit_view_format(given), Some(read), "{given:?}");
+        }
+        for refused in [DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R16G16B16A16_UINT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_UINT] {
+            assert_eq!(hit_view_format(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn the_hit_distance_is_copied_only_from_the_layout_its_writer_leaves() {
+        // Unordered access, or common: any other is a stale reading of it.
+        assert!(hit_copy_layout(3));
+        assert!(hit_copy_layout(0));
+        for stale in [1, 2, 6, 7, 8, u32::MAX] {
+            assert!(!hit_copy_layout(stale), "{stale}");
+        }
+    }
+
+    #[test]
+    fn the_hit_distance_comes_from_a_quarter_size_texture() {
+        assert!(quarter_of((744, 416), [1488, 832]));
+        // An odd render side rounds either way.
+        assert!(quarter_of((745, 417), [1489, 833]));
+        assert!(quarter_of((744, 416), [1489, 833]));
+        assert!(!quarter_of((1488, 832), [1488, 832]));
+        assert!(!quarter_of((372, 208), [1488, 832]));
+        assert!(!quarter_of((744, 416), [0, 0]));
+    }
+
+    #[test]
+    fn a_second_hit_distance_writer_in_a_frame_is_not_taken() {
+        let mut s = Stamps::default();
+        assert!(!s.stamped(5));
+        s.anchored(5);
+        assert!(s.stamped(5));
+        assert!(!s.stamped(6));
+    }
 
     #[test]
     fn the_hit_distance_is_taken_from_both_spatial_filters() {
