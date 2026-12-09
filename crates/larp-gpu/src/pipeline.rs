@@ -75,6 +75,11 @@ impl std::fmt::Debug for Shader {
 /// Every container seen, by full content hash.
 static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
 
+/// The composite's pixel programs without film grain (`grain::VARIANTS`)
+/// the title has passed, by program hash: what a grain program's draw runs
+/// with while the grain is off ([`grainless`]).
+static TWINS: Mutex<Vec<Arc<Shader>>> = Mutex::new(Vec::new());
+
 /// For the memory lines: containers kept and their bytes, translations
 /// kept and the bytes of their host code. None of them is ever let go.
 static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
@@ -106,15 +111,25 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
         .or_insert_with(|| {
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
-            Arc::new(Shader {
+            let shader = Arc::new(Shader {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
                 container: bytes.to_vec(),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
-            })
+            });
+            if stage == "pixel" && crate::grain::is_twin(&shader.hash) {
+                TWINS.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::clone(&shader));
+            }
+            shader
         })
         .clone()
+}
+
+/// The pixel program without film grain with program hash `hash`, if the
+/// title has passed it.
+fn twin(hash: &str) -> Option<Arc<Shader>> {
+    TWINS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|s| s.hash == hash).cloned()
 }
 
 /// A translated shader and the console resources its code reads.
@@ -553,8 +568,50 @@ struct Pipeline {
     quad: OnceLock<Arc<make::Pending>>,
     /// One of the ray-tracing structure builder's ([`of_builder`]): never made nor run.
     builder: bool,
+    /// Its pixel program is one of the composite's with film grain: at its
+    /// place in `shaders`, and the hash of its twin without
+    /// (`grain::VARIANTS`).
+    grain: Option<(usize, &'static str)>,
+    /// With the grain off, what its draws run with in its place ([`grainless`]):
+    /// set at the first such draw once the title has passed the twin.
+    grainless: OnceLock<Grainless>,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
+
+/// A grain pipeline's counterpart without the grain: its shaders with the
+/// twin in the pixel program's place and its graphics state, which is the
+/// title's own pipeline for the twin where the title made that one with the
+/// same state (`make::shared` hands back the one with the key); and that
+/// one's quad mask variant.
+struct Grainless {
+    host: Arc<make::Pending>,
+    quad: OnceLock<Arc<make::Pending>>,
+}
+
+/// With the grain off, the counterpart of a pipeline whose pixel program has
+/// film grain (`grain`); `None` with the grain on, for any other pipeline,
+/// and until the title has passed the twin.
+fn grainless(p: &Pipeline) -> Option<&Grainless> {
+    let (at, hash) = p.grain?;
+    if !crate::grain::off() {
+        return None;
+    }
+    if let Some(g) = p.grainless.get() {
+        return Some(g);
+    }
+    let mut shaders = p.shaders.clone();
+    shaders[at] = twin(hash)?;
+    let host = make::shared(make::Pending::new(shaders, p.host.graphics.clone()));
+    Some(p.grainless.get_or_init(|| Grainless { host, quad: OnceLock::new() }))
+}
+
+/// Where a pipeline's pixel program is one of the composite's with film
+/// grain: its place among `shaders` and its twin's hash.
+fn grain_of(shaders: &[Arc<Shader>]) -> Option<(usize, &'static str)> {
+    shaders.iter().enumerate().find_map(|(i, s)| {
+        (s.stage == "pixel").then(|| crate::grain::without(&s.hash).map(|twin| (i, twin))).flatten()
+    })
+}
 
 /// Stage names, in description order.
 const GRAPHICS_STAGES: [&str; 5] = ["vertex", "pixel", "domain", "hull", "geometry"];
@@ -587,7 +644,15 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;
     }
-    make::ready(&pipeline(this).host)
+    let p = pipeline(this);
+    // With the film grain off, a composite with grain draws as its twin
+    // without; as itself while that one is being made.
+    if let Some(g) = grainless(p)
+        && let Some(made) = make::ready(&g.host)
+    {
+        return Some(made);
+    }
+    make::ready(&p.host)
 }
 
 /// The quad mask variant of a title pipeline's host pipeline: its pixel
@@ -600,6 +665,11 @@ pub(crate) fn quad_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
         return None;
     }
     let p = pipeline(this);
+    if let Some(g) = grainless(p)
+        && g.host.made()
+    {
+        return make::ready(g.quad.get_or_init(|| make::shared(make::Pending::quad_of(&g.host))));
+    }
     make::ready(p.quad.get_or_init(|| make::shared(make::Pending::quad_of(&p.host))))
 }
 
@@ -755,6 +825,7 @@ fn hand_out(
         make::created(host)
     };
     let quad = OnceLock::new();
+    let grain = grain_of(&shaders);
     let pipeline = Box::new(Pipeline {
         object: Object::new(&FUNCTIONS),
         packet: [0; 8],
@@ -763,6 +834,8 @@ fn hand_out(
         builder,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
+        grain,
+        grainless: OnceLock::new(),
     });
     object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
 }

@@ -273,6 +273,8 @@
         "setting.dlss_preset.label": "Predefinição do DLSS",
         "setting.exposure.about": "Deslocamento de brilho em tempo real em EV para a imagem final (-2,0 a +2,0 EV). Funciona imediatamente sem reiniciar.",
         "setting.exposure.label": "Exposição (EV)",
+        "setting.film_grain.about": "A granulação de filme do jogo na imagem final. Desligada, desenha a composição final do próprio jogo sem granulação (a variante sem ruído do mesmo passe, que o jogo também tem), o resto da imagem inalterado. Vale na hora.",
+        "setting.film_grain.label": "Granulação de filme",
         "setting.first_person.about": "A visão dos olhos do personagem, a pé e dirigindo (o jogo tem essa vista, mas nenhum controle a alcança). F7 também alterna. Somente na build 1.0.2.1.",
         "setting.first_person.label": "Visão em primeira pessoa",
         "setting.frame_generation.about": "Quadros gerados entre os quadros do jogo: um, dois ou três para cada quadro (2x a 4x; o FSR cria um). Requer upscaling DLSS ou FSR.",

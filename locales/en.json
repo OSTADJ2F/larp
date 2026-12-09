@@ -274,6 +274,8 @@
         "setting.dlss_preset.label": "DLSS preset",
         "setting.exposure.about": "Live brightness offset in EV for the finished picture (-2.0 to +2.0 EV). Works immediately without restarting.",
         "setting.exposure.label": "Exposure (EV)",
+        "setting.film_grain.about": "The game's film grain on the finished picture. Off draws the game's own final composite without its grain (the same pass's variant without noise, which the game has too), the rest of the picture unchanged. Changes at once.",
+        "setting.film_grain.label": "Film grain",
         "setting.first_person.about": "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too. Game build 1.0.2.1 only.",
         "setting.first_person.label": "First-person view",
         "setting.frame_generation.about": "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one). Needs DLSS, FSR or DittoSR upscaling.",

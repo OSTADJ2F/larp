@@ -273,6 +273,8 @@
         "setting.dlss_preset.label": "Preset DLSS",
         "setting.exposure.about": "Korekta jasności gotowego obrazu w EV na żywo (od -2,0 do +2,0 EV). Działa od razu, bez restartu.",
         "setting.exposure.label": "Ekspozycja (EV)",
+        "setting.film_grain.about": "Ziarno filmowe gry na gotowym obrazie. Wyłączone rysuje własną końcową kompozycję gry bez ziarna (wariant tego samego przebiegu bez szumu, który gra również ma), reszta obrazu bez zmian. Działa od razu.",
+        "setting.film_grain.label": "Ziarno filmowe",
         "setting.first_person.about": "Widok oczami postaci, pieszo i w pojeździe (gra go zawiera, ale żadne jej sterowanie go nie włącza). F7 również go przełącza. Tylko wersja gry 1.0.2.1.",
         "setting.first_person.label": "Widok z pierwszej osoby",
         "setting.frame_generation.about": "Klatki generowane między klatkami gry: od jednej do pięciu na każdą (2x do 6x; FSR i DittoSR generują jedną). Wymaga skalowania DLSS, FSR lub DittoSR.",

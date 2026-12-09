@@ -277,6 +277,8 @@
         "setting.dlss_preset.label": "Préréglage DLSS",
         "setting.exposure.about": "Décalage de luminosité en direct en EV pour l'image finale (-2,0 à +2,0 EV). Sans redémarrage.",
         "setting.exposure.label": "Exposition (EV)",
+        "setting.film_grain.about": "Le grain de film du jeu sur l'image finale. Désactivé, le jeu dessine sa propre composition finale sans grain (la variante sans bruit de la même passe, que le jeu possède aussi), le reste de l'image inchangé. Prend effet immédiatement.",
+        "setting.film_grain.label": "Grain de film",
         "setting.first_person.about": "Vue depuis les yeux du personnage, à pied et en conduisant (présente dans le jeu, sans commande pour l'activer). F7 la bascule aussi. Version du jeu 1.0.2.1 uniquement.",
         "setting.first_person.label": "Vue à la première personne",
         "setting.frame_generation.about": "Images générées entre chaque image du titre : 1 à 3 (2x à 4x ; FSR en génère 1). Nécessite DLSS ou FSR.",

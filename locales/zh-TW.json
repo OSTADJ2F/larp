@@ -276,6 +276,8 @@
         "setting.dlss_preset.label": "DLSS 預設",
         "setting.exposure.about": "成品畫面的即時亮度 EV 偏移（-2.0 到 +2.0 EV），無需重啟立即生效。",
         "setting.exposure.label": "曝光 (EV)",
+        "setting.film_grain.about": "遊戲在最終畫面上的膠片顆粒。關閉時使用遊戲自帶的無顆粒最終合成（同一通道的無雜訊版本，遊戲本身也有），畫面其餘部分不變。立即生效。",
+        "setting.film_grain.label": "膠片顆粒",
         "setting.first_person.about": "以角色視角觀看，步行和駕駛時皆可（遊戲內建但沒有按鍵可開啟）。也可按 F7 切換。僅限遊戲版本 1.0.2.1。",
         "setting.first_person.label": "第一人稱視角",
         "setting.frame_generation.about": "在遊戲幀之間生成 1 到 3 幀（2x 到 4x，FSR 固定生成 1 幀）。需開啟 DLSS 或 FSR 超分。",

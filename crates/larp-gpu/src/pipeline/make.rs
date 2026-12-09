@@ -135,6 +135,11 @@ impl Pending {
         &self.key
     }
 
+    /// Whether its host pipeline is made (and kept); asks for nothing.
+    pub(crate) fn made(&self) -> bool {
+        self.made.get().is_some_and(Option::is_some)
+    }
+
     /// Makes the host pipeline, and keeps it if it is a compute pipeline,
     /// if a draw has asked for it or if it cannot be made (which is kept
     /// as the answer); a graphics pipeline nothing has asked for is

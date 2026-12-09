@@ -274,6 +274,8 @@
         "setting.dlss_preset.label": "DLSS ön ayarı",
         "setting.exposure.about": "Son görüntü için canlı parlaklık EV sapması (-2,0 ile +2,0 EV). Yeniden başlatmadan çalışır.",
         "setting.exposure.label": "Pozlama (EV)",
+        "setting.film_grain.about": "Oyunun bitmiş görüntüdeki film greni. Kapalıyken oyunun kendi son kompozisyonu gren olmadan çizilir (aynı geçişin oyunda da bulunan gürültüsüz çeşidi), görüntünün geri kalanı değişmez. Hemen geçerli olur.",
+        "setting.film_grain.label": "Film greni",
         "setting.first_person.about": "Karakterin gözünden görünüm, yürürken ve sürerken (oyunda var ama hiçbir kontrol açmıyor). F7 de değiştirir. Yalnızca oyun sürümü 1.0.2.1.",
         "setting.first_person.label": "Birinci şahıs görünümü",
         "setting.frame_generation.about": "Oyun kareleri arasına eklenen kare sayısı: 1 ila 3 (2x–4x; FSR 1 kare üretir). DLSS veya FSR gerekir.",

@@ -274,6 +274,8 @@
         "setting.dlss_preset.label": "Preset DLSS",
         "setting.exposure.about": "Scostamento della luminosità in tempo reale in EV per l'immagine finita (da -2,0 a +2,0 EV). Funziona subito, senza riavviare.",
         "setting.exposure.label": "Esposizione (EV)",
+        "setting.film_grain.about": "La grana pellicola del gioco sull'immagine finale. Disattivata, il gioco disegna la propria composizione finale senza grana (la variante senza rumore dello stesso passaggio, che il gioco ha già), il resto dell'immagine invariato. Ha effetto subito.",
+        "setting.film_grain.label": "Grana pellicola",
         "setting.first_person.about": "La vista dagli occhi del personaggio, a piedi e in guida (il gioco la ha, ma nessun controllo la raggiunge). Anche F7 la attiva. Solo versione del gioco 1.0.2.1.",
         "setting.first_person.label": "Vista in prima persona",
         "setting.frame_generation.about": "Immagini generate tra i frame del gioco: da una a cinque per ognuno (da 2x a 6x; FSR e DittoSR ne fanno una). Richiede upscaling DLSS, FSR o DittoSR.",

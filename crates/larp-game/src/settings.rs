@@ -53,6 +53,9 @@ pub enum Target {
     Sharpening,
     /// Live exposure brightness offset in EV (`larp_gpu::planes`): -2.0 to +2.0.
     Exposure,
+    /// The title's film grain (`larp_gpu::grain`): 0 off, 1 on (the
+    /// title's own).
+    FilmGrain,
     HudPlacement,
     HudScale,
     /// The pictures frame generation makes to each of the title's frames
@@ -92,6 +95,7 @@ impl Target {
             Target::TaaScale => Some("2/3"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
+            Target::FilmGrain => Some("on"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
@@ -119,6 +123,7 @@ impl Target {
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
+            | Target::FilmGrain
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -451,6 +456,19 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("LARP_EXPOSURE"),
+    },
+    Setting {
+        key: "film_grain",
+        page: Page::Picture,
+        label: "Film grain",
+        about: "The game's film grain on the finished picture. Off draws the game's own final composite without its grain (the same pass's variant without noise, which the game has too), the rest of the picture unchanged. Changes at once.",
+        // The composite's four noise variants and their twins without
+        // (`larp_gpu::grain`): with the grain off, a draw with one runs
+        // with its twin's pipeline. Read at every draw.
+        target: Target::FilmGrain,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "frame_generation",

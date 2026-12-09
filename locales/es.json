@@ -275,6 +275,8 @@
         "setting.dlss_preset.label": "Preset de DLSS",
         "setting.exposure.about": "Ajuste de brillo en directo en EV de la imagen final (-2,0 a +2,0 EV). Funciona al momento sin reiniciar.",
         "setting.exposure.label": "Exposición (EV)",
+        "setting.film_grain.about": "El grano de película del juego en la imagen final. Desactivado, se dibuja la composición final propia del juego sin grano (la variante sin ruido del mismo pase, que el juego también tiene), sin cambiar el resto de la imagen. Se aplica al instante.",
+        "setting.film_grain.label": "Grano de película",
         "setting.first_person.about": "La vista desde los ojos del personaje, a pie y conduciendo (el título la tiene, pero ningún control la alcanza). F7 también la activa. Solo build 1.0.2.1.",
         "setting.first_person.label": "Vista en primera persona",
         "setting.frame_generation.about": "Genera de uno a cinco fotogramas adicionales por cada fotograma del juego (de 2× a 6×). FSR y DittoSR solo generan uno (2×). Requiere DLSS, FSR o DittoSR como escalador.",
