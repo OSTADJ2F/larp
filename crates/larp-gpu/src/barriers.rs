@@ -992,6 +992,28 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     record(&list.list7, &[wait.global()], &[]);
 }
 
+/// Around a shader of the layer's that reads, through an unordered access
+/// view, a texture a dispatch of the title's just wrote through one (Ray
+/// Reconstruction's copy of the hit distance, `crate::dlssrr`): the texture
+/// stays in the layout the title's dispatch wrote it in, which a list
+/// recorded alongside may have set and the layer cannot know here, and
+/// which holds unordered access. Before: the title's compute writes are
+/// done and seen. After: the read is done before anything that follows
+/// writes the texture.
+pub(crate) const UNORDERED_READ_BEFORE: Global =
+    Global { sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING], access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS] };
+pub(crate) const UNORDERED_READ_AFTER: Global =
+    Global { sync: [SYNC_COMPUTE_SHADING, SYNC_ALL], access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON] };
+
+/// Records one of the waits around an unordered read
+/// ([`UNORDERED_READ_BEFORE`], [`UNORDERED_READ_AFTER`]) into `list`.
+pub(crate) fn unordered_read(list: &HostList, global: Global) {
+    list.noted_barrier();
+    #[cfg(feature = "diagnostics")]
+    list.note_op(|| format!("wait (ours, around a read through an unordered view): global {}", global.text()));
+    record(&list.list7, &[global], &[]);
+}
+
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
@@ -1623,6 +1645,18 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_waits_around_an_unordered_read_are_global_barriers_d3d12_takes() {
+        for g in [UNORDERED_READ_BEFORE, UNORDERED_READ_AFTER] {
+            assert!(g.global_takes(), "{g:?}");
+            assert!(g.known(), "{g:?}");
+        }
+        // The title's compute writes before; everything after.
+        assert_eq!(UNORDERED_READ_BEFORE.sync[0], SYNC_COMPUTE_SHADING);
+        assert_eq!(UNORDERED_READ_BEFORE.access[0], ACCESS_UNORDERED_ACCESS);
+        assert_eq!(UNORDERED_READ_AFTER.sync[1], SYNC_ALL);
+    }
 
     #[test]
     fn sync_none_is_kept_only_with_no_access() {

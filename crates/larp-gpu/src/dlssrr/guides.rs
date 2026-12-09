@@ -37,7 +37,12 @@
 //!
 //! The specular hit distance (G-3.4.9) is the reflections' own: the
 //! spatial filter writes it per 2x2 block ([`hit_writer`]), copied right
-//! behind its dispatch ([`after_hit_writer`]); the pass takes for each pixel
+//! behind its dispatch ([`after_hit_writer`]) by a shader of ours that reads
+//! it through an unordered access view (`hitcopy.hlsl`): the layout the
+//! dispatch wrote it in is set by a list the title records alongside, not
+//! known where the copy is recorded, and a copy's barriers would need it.
+//! Where two filters write it in a frame (their tiles), it is copied after
+//! each, the last copy holding both. The pass takes for each pixel
 //! its block's (a neighbouring block's where the block's depth is more than
 //! 5 % off the pixel's, the nearest by depth), as a distance (its absolute
 //! value; 0 where there is none), 65504 for the sky.
@@ -66,6 +71,8 @@ use crate::object::This;
 
 /// The pass's source, compiled at its first use.
 pub(crate) const SHADER: &str = include_str!("guides.hlsl");
+/// The hit distance's copy's source, compiled at its first use.
+pub(crate) const HIT_SHADER: &str = include_str!("hitcopy.hlsl");
 
 /// The program that reads the whole G-buffer: the first 16 digits of its
 /// container's hash, as the layer prints it.
@@ -128,13 +135,6 @@ pub(crate) fn hit_view_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     }
 }
 
-/// Whether a texture its writer just wrote is in a layout the hit
-/// distance's copy may start from: unordered access, or common. Any other
-/// is a stale reading (the writer's barrier is in a list not submitted).
-pub(crate) fn hit_copy_layout(layout: u32) -> bool {
-    layout == crate::barriers::LAYOUT_UNORDERED_ACCESS || layout == crate::barriers::LAYOUT_COMMON
-}
-
 /// Whether a hit distance texture of `size` holds the render size's 2x2
 /// blocks at their places: the render size itself (the title's: the filter
 /// writes the top left quarter, `CS_SpatialFilter_Std` 0x14d4 stores at
@@ -143,6 +143,28 @@ pub(crate) fn hit_copy_layout(layout: u32) -> bool {
 pub(crate) fn hit_texture_fits(size: (u64, u32), render: [u32; 2]) -> bool {
     let fits = |side: u32, of: u32| of != 0 && (side == of || side == of / 2 || side == of.div_ceil(2));
     u32::try_from(size.0).is_ok_and(|w| fits(w, render[0])) && fits(size.1, render[1])
+}
+
+/// The part of a hit distance texture of `size` ([`hit_texture_fits`])
+/// that holds the render size's blocks, which the copy takes: each side
+/// half the render's rounded up (the last block of an odd side), or the
+/// texture's where it is smaller (a quarter-size one rounded down).
+pub(crate) fn hit_region(size: (u64, u32), render: [u32; 2]) -> [u32; 2] {
+    let width = u32::try_from(size.0).unwrap_or(u32::MAX);
+    [width.min(render[0].div_ceil(2)), size.1.min(render[1].div_ceil(2))]
+}
+
+/// Whether shaders on the host can load from `format` through a typed
+/// unordered access view.
+fn typed_load(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
+    // SAFETY: a plain query into a struct of its size.
+    let asked = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, (&raw mut support).cast(), size_of_val(&support) as u32)
+    };
+    asked.is_ok()
+        && support.Support1.0 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0
+        && support.Support2.0 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD.0 != 0
 }
 
 /// What a G-buffer copy is for an upscaler dispatch of a render frame.
@@ -255,13 +277,16 @@ struct Anchor {
 
 static ANCHOR_STATE: Mutex<Anchor> = Mutex::new(Anchor { stamps: Stamps { anchor: None, reused: None }, copies: None });
 
-/// The copy of the reflections' hit distance, stamped as the G-buffer's.
+/// The copy of the reflections' hit distance, stamped as the G-buffer's,
+/// and the title's texture its last frame's copies were taken from.
 struct HitCopies {
     stamps: Stamps,
     copy: Option<(ID3D12Resource, Key)>,
+    source: usize,
 }
 
-static HIT_STATE: Mutex<HitCopies> = Mutex::new(HitCopies { stamps: Stamps { anchor: None, reused: None }, copy: None });
+static HIT_STATE: Mutex<HitCopies> =
+    Mutex::new(HitCopies { stamps: Stamps { anchor: None, reused: None }, copy: None, source: 0 });
 
 /// Why the guides were given up for the run.
 static GIVEN_UP: OnceLock<String> = OnceLock::new();
@@ -451,10 +476,14 @@ pub(crate) fn at_anchor(list: &HostList, views: [Option<View>; 3]) {
 const CARD_HIT: &str = "layer: DLSS ray reconstruction's copy of the hit distance";
 
 /// Right behind a spatial filter's dispatch ([`hit_writer`], `crate::draw`):
-/// `view` is the view its table has where it writes the hit distance. The
-/// texture is copied into this frame's copy of ours, recorded into `list`,
-/// from the layout the dispatch left it in and back, and the copy stamped.
-pub(crate) fn after_hit_writer(list: &HostList, hash: &str, view: Option<View>) {
+/// `view` is the view its table has where it writes the hit distance. Its
+/// blocks ([`hit_region`]) are copied into this frame's copy of ours by
+/// `hitcopy.hlsl`, recorded into `list` between the waits of a read through
+/// an unordered view (`crate::barriers::UNORDERED_READ_BEFORE`), the
+/// title's texture left in the layout its dispatch wrote it in, and the
+/// copy stamped. The title's next draw or dispatch sets its own state
+/// again (`state`).
+pub(crate) fn after_hit_writer(list: &HostList, state: &mut crate::draw::State, hash: &str, view: Option<View>) {
     if GIVEN_UP.get().is_some() {
         return;
     }
@@ -472,41 +501,60 @@ pub(crate) fn after_hit_writer(list: &HostList, hash: &str, view: Option<View>) 
     // SAFETY: a live resource.
     let desc = unsafe { theirs.texture.GetDesc() };
     let render = crate::dlssrr::render_size();
-    if !hit_texture_fits((desc.Width, desc.Height), render) || hit_view_format(desc.Format).is_none() {
+    let plain = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.DepthOrArraySize == 1;
+    let format = hit_view_format(desc.Format).filter(|_| plain && hit_texture_fits((desc.Width, desc.Height), render));
+    let Some(format) = format else {
         said(format!(
-            "{hash}: its texture is {}x{} in format {}, not a float texture of the render size {}x{} or a quarter of it",
+            "{hash}: its texture is {}x{} in format {}, not a float 2D texture of the render size {}x{} or a quarter of it",
             desc.Width, desc.Height, desc.Format.0, render[0], render[1]
         ));
         return;
-    }
+    };
     let now = crate::dlss::render_frame();
+    let source = theirs.texture.as_raw() as usize;
     let mut hit = held(&HIT_STATE);
-    // One a frame: the first fitting writer's (the title's opaque,
-    // glass and water reflections may each have one).
-    if hit.stamps.stamped(now) {
+    // A second writer in a frame: of the same texture, its tiles beside the
+    // first's (the copy is taken again, whole); of another (the title's
+    // glass or water reflections may have their own), not taken.
+    if !takes_writer(&hit.stamps, now, hit.source, source) {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::info!(
                 hash,
-                "Ray Reconstruction: a second spatial filter in a frame; the frame's first is the hit distance (said once)"
+                "Ray Reconstruction: a second spatial filter in a frame writes another texture; the frame's first is \
+                 the hit distance (said once)"
             );
         }
         return;
     }
-    let layout = list.layout_now(&theirs);
-    let Some(layout) = layout.filter(|&l| hit_copy_layout(l)) else {
-        said(format!("{hash}: its texture's layout is {layout:?}, not the unordered access its dispatch leaves"));
-        return;
-    };
     let Some(host) = crate::host::host() else { return };
-    let key = (desc.Width, desc.Height, desc.MipLevels, desc.Format.0);
+    let Some(pass) = pass(&host.device) else { return };
+    let Some(pipeline) = pass.hit_pipeline(&host.device) else { return };
+    let region = hit_region((desc.Width, desc.Height), render);
+    let key = (u64::from(region[0]), region[1], 1, desc.Format.0);
     let ours = match hit.copy.as_ref().filter(|(_, k)| *k == key) {
         Some((t, _)) => t.clone(),
         None => {
-            let like = D3D12_RESOURCE_DESC { Alignment: 0, Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN, Flags: D3D12_RESOURCE_FLAG_NONE, ..desc };
+            if !typed_load(&host.device, format) {
+                said(format!("{hash}: format {} cannot be read through an unordered access view here", format.0));
+                return;
+            }
+            // The distance alone, in the title's 16-bit float.
+            let like = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(region[0]),
+                Height: region[1],
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_R16_FLOAT,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
             let Some(made) = make_texture(&host.device, &like, "a copy of the hit distance") else { return };
             tracing::info!(
-                size = format_args!("{}x{}", desc.Width, desc.Height),
+                size = format_args!("{}x{}", region[0], region[1]),
+                of = format_args!("{}x{}", desc.Width, desc.Height),
                 format = desc.Format.0,
                 "Ray Reconstruction: a copy of the reflections' hit distance made"
             );
@@ -514,28 +562,66 @@ pub(crate) fn after_hit_writer(list: &HostList, hash: &str, view: Option<View>) 
             made
         }
     };
+    let slot = pass.slot();
     crate::cardzones::own(list, CARD_HIT);
-    let [to, back] = crate::barriers::around(&theirs.texture, crate::barriers::WHOLE, layout, crate::barriers::ACCESS_COPY_SOURCE);
+    #[cfg(feature = "diagnostics")]
+    list.note_op(|| format!("Ray Reconstruction hit distance (ours): {hash}'s, read through an unordered view"));
     use crate::host::transition;
-    crate::barriers::record_textures(&list.list, std::slice::from_ref(&to));
-    // SAFETY: an open host list; the title's texture in a copy-source
-    // layout in it, ours resting in [`REST`]; alike in size and format.
+    crate::barriers::unordered_read(list, crate::barriers::UNORDERED_READ_BEFORE);
+    let l = &list.list;
+    // SAFETY: an open list; slots of our heap; the title's texture, which
+    // the list holds, in the layout its dispatch wrote it in through an
+    // unordered view, and ours, which the list keeps, resting in [`REST`];
+    // our heap, root signature and pipeline, live as long as the process;
+    // two of the root signature's constants.
     unsafe {
-        list.list.ResourceBarrier(&[transition(&ours, REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
-        list.list.CopyResource(&ours, &theirs.texture);
-        list.list.ResourceBarrier(&[transition(&ours, D3D12_RESOURCE_STATE_COPY_DEST, REST)]);
+        host.device.CreateUnorderedAccessView(&theirs.texture, None::<&ID3D12Resource>, Some(&uav_desc(format)), pass.at(slot, 5));
+        host.device.CreateUnorderedAccessView(
+            &ours,
+            None::<&ID3D12Resource>,
+            Some(&uav_desc(DXGI_FORMAT_R16_FLOAT)),
+            pass.at(slot, 6),
+        );
+        l.ResourceBarrier(&[transition(&ours, REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+        l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
+        l.SetComputeRootSignature(&pass.root);
+        l.SetPipelineState(pipeline);
+        l.SetComputeRoot32BitConstants(0, 2, region.as_ptr().cast(), 0);
+        l.SetComputeRootDescriptorTable(1, pass.table(slot));
+        l.Dispatch(region[0].div_ceil(8), region[1].div_ceil(8), 1);
+        l.ResourceBarrier(&[transition(&ours, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, REST)]);
     }
-    crate::barriers::record_textures(&list.list, std::slice::from_ref(&back));
+    crate::barriers::unordered_read(list, crate::barriers::UNORDERED_READ_AFTER);
     list.keep(&ours);
     list.hold(Box::new(theirs));
+    state.after_foreign(list);
+    hit.source = source;
     hit.stamps.anchored(now);
     HIT_COPIED.fetch_add(1, Relaxed);
 }
 
-/// Views in our heap, used as a ring: a pass writes nine (five shader
-/// views, four unordered access views), which last until its list has run.
+/// Whether a spatial filter's dispatch in frame `now` writing texture
+/// `source` gives the frame's hit distance: the frame's first, or a later
+/// one of the same texture as the copies made in it (`stamps`, from
+/// `copied`), whose tiles are beside the first's.
+fn takes_writer(stamps: &Stamps, now: u64, copied: usize, source: usize) -> bool {
+    !stamps.stamped(now) || copied == source
+}
+
+/// A typed unordered access view of a texture's first level in `format`.
+fn uav_desc(format: DXGI_FORMAT) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
+    D3D12_UNORDERED_ACCESS_VIEW_DESC {
+        Format: format,
+        ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
+    }
+}
+
+/// Views in our heap, used as a ring of slots: a pass writes nine (five
+/// shader views, four unordered access views), a copy of the hit distance
+/// two of a slot's, which last until its list has run.
 const PASS_VIEWS: u32 = 9;
-const VIEWS: u32 = PASS_VIEWS * 32;
+const VIEWS: u32 = PASS_VIEWS * 64;
 
 /// The guide textures at a render size, and their formats.
 struct Outputs {
@@ -545,8 +631,8 @@ struct Outputs {
 }
 
 /// What the pass records with: the heap of its views, the root signature,
-/// the pipeline (made at its first pass, None if it could not be), and the
-/// guide textures.
+/// the pipeline (made at its first pass, None if it could not be), the hit
+/// distance's copy's (the same root signature), and the guide textures.
 struct Pass {
     views: ID3D12DescriptorHeap,
     cpu: usize,
@@ -555,6 +641,7 @@ struct Pass {
     next: AtomicU32,
     root: ID3D12RootSignature,
     pipeline: OnceLock<Option<ID3D12PipelineState>>,
+    hit_pipeline: OnceLock<Option<ID3D12PipelineState>>,
     outputs: Mutex<Option<Outputs>>,
 }
 
@@ -632,6 +719,7 @@ impl Pass {
                 next: AtomicU32::new(0),
                 root,
                 pipeline: OnceLock::new(),
+                hit_pipeline: OnceLock::new(),
                 outputs: Mutex::new(None),
             })
         }
@@ -639,23 +727,52 @@ impl Pass {
 
     fn pipeline(&self, device: &ID3D12Device) -> Option<&ID3D12PipelineState> {
         self.pipeline
+            .get_or_init(|| self.compiled(device, SHADER).map_err(|e| give_up(format!("its pipeline ({e})"))).ok())
+            .as_ref()
+    }
+
+    /// The hit distance's copy's pipeline: None if it could not be made,
+    /// said once (the guides go on without a hit distance).
+    fn hit_pipeline(&self, device: &ID3D12Device) -> Option<&ID3D12PipelineState> {
+        self.hit_pipeline
             .get_or_init(|| {
-                let made = (|| {
-                    use windows::core::s;
-                    let code = crate::host::compile(SHADER, s!("main"), s!("cs_5_1"))?;
-                    // SAFETY: the description points at the live code and root
-                    // signature through the call.
-                    unsafe {
-                        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                            pRootSignature: std::mem::transmute_copy(&self.root),
-                            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
-                            ..Default::default()
-                        })
-                    }
-                })();
-                made.map_err(|e| give_up(format!("its pipeline ({e})"))).ok()
+                self.compiled(device, HIT_SHADER)
+                    .map_err(|e| {
+                        tracing::warn!("Ray Reconstruction: the hit distance's copy could not be made, none is given ({e})");
+                    })
+                    .ok()
             })
             .as_ref()
+    }
+
+    /// A compute pipeline of `source`'s `main` on the root signature.
+    fn compiled(&self, device: &ID3D12Device, source: &str) -> windows::core::Result<ID3D12PipelineState> {
+        use windows::core::s;
+        let code = crate::host::compile(source, s!("main"), s!("cs_5_1"))?;
+        // SAFETY: the description points at the live code and root
+        // signature through the call.
+        unsafe {
+            device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::transmute_copy(&self.root),
+                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                ..Default::default()
+            })
+        }
+    }
+
+    /// The next slot of the ring ([`VIEWS`]): its first view's index.
+    fn slot(&self) -> u32 {
+        self.next.fetch_add(1, Relaxed) % (VIEWS / PASS_VIEWS) * PASS_VIEWS
+    }
+
+    /// The view `at` of slot `slot`, to write.
+    fn at(&self, slot: u32, at: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.cpu + ((slot + at) * self.step) as usize }
+    }
+
+    /// Slot `slot` as the root signature's table.
+    fn table(&self, slot: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        D3D12_GPU_DESCRIPTOR_HANDLE { ptr: self.gpu + u64::from(slot * self.step) }
     }
 
     /// The guide textures for a render size: the ones there are if they
@@ -773,8 +890,8 @@ pub(crate) fn record(
     if hit.is_some() {
         constants.flags |= F_HIT;
     }
-    let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / PASS_VIEWS) * PASS_VIEWS;
-    let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
+    let slot = pass.slot();
+    let cpu = |at: u32| pass.at(slot, at);
     let srv = |format: DXGI_FORMAT| D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -782,11 +899,6 @@ pub(crate) fn record(
         Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
             Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
         },
-    };
-    let uav = |format: DXGI_FORMAT| D3D12_UNORDERED_ACCESS_VIEW_DESC {
-        Format: format,
-        ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
-        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
     };
     // SAFETY: a live resource.
     let depth_format = crate::mvfg::read_format(unsafe { depth.GetDesc() }.Format);
@@ -816,14 +928,14 @@ pub(crate) fn record(
             None => host.device.CreateShaderResourceView(None, Some(&srv(DXGI_FORMAT_R32G32B32A32_FLOAT)), cpu(4)),
         }
         for (k, (texture, format)) in outputs.iter().zip(formats).enumerate() {
-            host.device.CreateUnorderedAccessView(texture, None::<&ID3D12Resource>, Some(&uav(format)), cpu(5 + k as u32));
+            host.device.CreateUnorderedAccessView(texture, None::<&ID3D12Resource>, Some(&uav_desc(format)), cpu(5 + k as u32));
         }
         l.ResourceBarrier(&outputs.each_ref().map(to_write));
         l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         l.SetComputeRootSignature(&pass.root);
         l.SetPipelineState(pipeline);
         l.SetComputeRoot32BitConstants(0, CONSTANTS, (&raw const constants).cast(), 0);
-        l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) });
+        l.SetComputeRootDescriptorTable(1, pass.table(slot));
         l.Dispatch(render[0].div_ceil(8), render[1].div_ceil(8), 1);
         l.ResourceBarrier(&outputs.each_ref().map(to_rest));
     }
@@ -843,7 +955,10 @@ pub(crate) fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::{Constants, Stamps, Take, anchor_entries, gbuffer_formats, hit_copy_layout, hit_texture_fits, hit_view_format, hit_writer};
+    use super::{
+        Constants, Stamps, Take, anchor_entries, gbuffer_formats, hit_region, hit_texture_fits, hit_view_format, hit_writer,
+        takes_writer,
+    };
 
     #[test]
     fn only_a_float_hit_distance_is_read() {
@@ -864,13 +979,15 @@ mod tests {
     }
 
     #[test]
-    fn the_hit_distance_is_copied_only_from_the_layout_its_writer_leaves() {
-        // Unordered access, or common: any other is a stale reading of it.
-        assert!(hit_copy_layout(3));
-        assert!(hit_copy_layout(0));
-        for stale in [1, 2, 6, 7, 8, u32::MAX] {
-            assert!(!hit_copy_layout(stale), "{stale}");
-        }
+    fn the_hit_distance_copy_covers_the_blocks_of_the_render_size() {
+        // A render-size texture: its top left quarter, each side half the
+        // render's rounded up (the last block of an odd side).
+        assert_eq!(hit_region((1488, 832), [1488, 832]), [744, 416]);
+        assert_eq!(hit_region((1489, 833), [1489, 833]), [745, 417]);
+        // A quarter-size one: all of it, rounded either way.
+        assert_eq!(hit_region((744, 416), [1488, 832]), [744, 416]);
+        assert_eq!(hit_region((744, 416), [1489, 833]), [744, 416]);
+        assert_eq!(hit_region((745, 417), [1489, 833]), [745, 417]);
     }
 
     #[test]
@@ -889,12 +1006,17 @@ mod tests {
     }
 
     #[test]
-    fn a_second_hit_distance_writer_in_a_frame_is_not_taken() {
+    fn a_second_hit_distance_writer_in_a_frame_is_taken_only_for_the_same_texture() {
         let mut s = Stamps::default();
-        assert!(!s.stamped(5));
+        // The frame's first, of any texture.
+        assert!(takes_writer(&s, 5, 0, 0xa));
         s.anchored(5);
-        assert!(s.stamped(5));
-        assert!(!s.stamped(6));
+        // A second of the same texture (its tiles beside the first's): taken
+        // again; of another: not.
+        assert!(takes_writer(&s, 5, 0xa, 0xa));
+        assert!(!takes_writer(&s, 5, 0xa, 0xb));
+        // The next frame's first, of any texture.
+        assert!(takes_writer(&s, 6, 0xa, 0xb));
     }
 
     #[test]
@@ -1034,6 +1156,15 @@ mod tests {
     fn the_guide_shader_compiles() {
         use windows::core::s;
         let code = crate::host::compile(super::SHADER, s!("main"), s!("cs_5_1"));
+        assert!(code.as_ref().is_ok_and(|c| !c.is_empty()), "{:?}", code.err());
+    }
+
+    /// As the pass: the hit distance's copy.
+    #[cfg(windows)]
+    #[test]
+    fn the_hit_distance_copy_shader_compiles() {
+        use windows::core::s;
+        let code = crate::host::compile(super::HIT_SHADER, s!("main"), s!("cs_5_1"));
         assert!(code.as_ref().is_ok_and(|c| !c.is_empty()), "{:?}", code.err());
     }
 

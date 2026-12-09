@@ -4373,10 +4373,11 @@ impl State {
     /// Ray Reconstruction's specular hit distance is the reflections'
     /// (`crate::dlssrr`): right behind the dispatch of a program that
     /// writes it, the view its table has there is handed over, to be copied.
-    fn ray_reconstruction_hit(&self, list: &HostList, p: &HostPipeline) {
+    fn ray_reconstruction_hit(&mut self, list: &HostList, p: &HostPipeline) {
         let Some(stage) = p.stages.first() else { return };
         let Some((slot, entry)) = crate::dlssrr::hit_writer(&stage.shader.hash) else { return };
-        crate::dlssrr::after_hit_writer(list, &stage.shader.hash, self.compute_view(stage, slot, entry));
+        let view = self.compute_view(stage, slot, entry);
+        crate::dlssrr::after_hit_writer(list, self, &stage.shader.hash, view);
     }
 
     /// The view at entry `entry` of the table the bound compute root
