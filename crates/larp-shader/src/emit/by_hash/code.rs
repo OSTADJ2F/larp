@@ -875,5 +875,40 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     Code { len: 15360, fnv: 0x8512_46f2_3c76_9329, from: 0x1408, to: 0x140c, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1408
     Code { len: 15360, fnv: 0x8512_46f2_3c76_9329, from: 0x17c0, to: 0x17c4, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x17c0
     Code { len: 15360, fnv: 0x8512_46f2_3c76_9329, from: 0x1b38, to: 0x1b3c, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1b38
+    // The stochastic reflections' history, retuned (sr_denoising, the opaque passes): one literal
+    // an entry, as above. A reflection traced on a quarter of the pixels a frame lives on its
+    // history, and on foliage (normals and depth that move from frame to frame) that history is
+    // thrown away by these tests:
+    // - CS_TemporalResolve1/2 (the hit-distance reprojection): a history tap weighs
+    //   sat((N.N' - 0.99) 100), nothing past 8 degrees; now sat((N.N' - 0.95) 20), nothing past 18
+    //   (most of it to about 7);
+    // - CS_TemporalResolve1 and CS_TemporalResolveOpaque, Opaque2 and _FrameStatistics (their
+    //   motion-vector and virtual-point taps): a tap weighs sat(1 - 6.667 |dz|/z), nothing past 15%
+    //   of depth; now sat(1 - 4 |dz|/z), nothing past 25%.
+    // CS_TemporalResolve1_Opaque_f60c8f41: depth test gain 6.667 -> 4 (cutoff 15% -> 25%); normal test gain 100 -> 20; normal test offset -0.99 -> -0.95
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0xd00, to: 0xd04, every_host: true, words: &[0x4080_0000] }, // 0x40d55555 at 0xd00
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0xf50, to: 0xf54, every_host: true, words: &[0xBF73_3333] }, // 0xbf7d70a4 at 0xf50
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0xf64, to: 0xf68, every_host: true, words: &[0x41A0_0000] }, // 0x42c8000d at 0xf64
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0x1108, to: 0x110c, every_host: true, words: &[0xBF73_3333] }, // 0xbf7d70a4 at 0x1108
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0x1118, to: 0x111c, every_host: true, words: &[0x41A0_0000] }, // 0x42c8000d at 0x1118
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0x1554, to: 0x1558, every_host: true, words: &[0x4080_0000] }, // 0x40d55555 at 0x1554
+    // CS_TemporalResolve1_Opaque_FrameStatistics_f60c8f41: depth test gain 6.667 -> 4 (cutoff 15% -> 25%); normal test gain 100 -> 20; normal test offset -0.99 -> -0.95
+    Code { len: 8512, fnv: 0x7e3c_ed6b_269c_dc97, from: 0xd9c, to: 0xda0, every_host: true, words: &[0x4080_0000] }, // 0x40d55555 at 0xd9c
+    Code { len: 8512, fnv: 0x7e3c_ed6b_269c_dc97, from: 0x103c, to: 0x1040, every_host: true, words: &[0xBF73_3333] }, // 0xbf7d70a4 at 0x103c
+    Code { len: 8512, fnv: 0x7e3c_ed6b_269c_dc97, from: 0x104c, to: 0x1050, every_host: true, words: &[0x41A0_0000] }, // 0x42c8000d at 0x104c
+    Code { len: 8512, fnv: 0x7e3c_ed6b_269c_dc97, from: 0x11f4, to: 0x11f8, every_host: true, words: &[0xBF73_3333] }, // 0xbf7d70a4 at 0x11f4
+    Code { len: 8512, fnv: 0x7e3c_ed6b_269c_dc97, from: 0x1204, to: 0x1208, every_host: true, words: &[0x41A0_0000] }, // 0x42c8000d at 0x1204
+    Code { len: 8512, fnv: 0x7e3c_ed6b_269c_dc97, from: 0x17c4, to: 0x17c8, every_host: true, words: &[0x4080_0000] }, // 0x40d55555 at 0x17c4
+    // CS_TemporalResolve2_Opaque_FrameStatistics_357e0818: normal test gain 100 -> 20; normal test offset -0.99 -> -0.95
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x1ae8, to: 0x1aec, every_host: true, words: &[0xBF73_3333] }, // 0xbf7d70a4 at 0x1ae8
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x1afc, to: 0x1b00, every_host: true, words: &[0x41A0_0000] }, // 0x42c8000d at 0x1afc
+    // CS_TemporalResolveOpaque_6297ed0c: depth test gain 6.667 -> 4 (cutoff 15% -> 25%)
+    Code { len: 6144, fnv: 0xc995_f295_c839_d71f, from: 0x11d0, to: 0x11d4, every_host: true, words: &[0x4080_0000] }, // 0x40d55555 at 0x11d0
+    // CS_TemporalResolveOpaque2_6297ed0c: depth test gain 6.667 -> 4 (cutoff 15% -> 25%)
+    Code { len: 7104, fnv: 0xc426_f4fa_b0c8_f833, from: 0xcd4, to: 0xcd8, every_host: true, words: &[0x4080_0000] }, // 0x40d55555 at 0xcd4
+    Code { len: 7104, fnv: 0xc426_f4fa_b0c8_f833, from: 0x1238, to: 0x123c, every_host: true, words: &[0x4080_0000] }, // 0x40d55555 at 0x1238
+    // CS_TemporalResolveOpaque_FrameStatistics_6297ed0c: depth test gain 6.667 -> 4 (cutoff 15% -> 25%)
+    Code { len: 8768, fnv: 0xe827_beb1_db4e_c962, from: 0x1344, to: 0x1348, every_host: true, words: &[0x4080_0000] }, // 0x40d55555 at 0x1344
+    Code { len: 8768, fnv: 0xe827_beb1_db4e_c962, from: 0x17b0, to: 0x17b4, every_host: true, words: &[0x4080_0000] }, // 0x40d55555 at 0x17b0
 ]
 }
