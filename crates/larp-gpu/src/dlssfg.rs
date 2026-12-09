@@ -403,6 +403,25 @@ pub fn set_camera_source(source: fn() -> Option<Camera>) {
     let _ = CAMERA_SOURCE.set(source);
 }
 
+/// World-to-view and view-to-clip (no jitter) of the title's camera at its
+/// upscaler dispatch (recorded on this thread), for a dispatch of these
+/// planes, field of view (radians) and depth direction: rows as the title
+/// has them (a row vector times the matrix, translation in the fourth
+/// row), the convention DLSS-G's `ClipToPrevClip` is given in and NVIDIA's
+/// RR guide asks ("row major, left multiplication"). None without the
+/// camera hook, or where the title's record is not this dispatch's camera
+/// ([`View::of_dispatch`]).
+pub(crate) fn view_matrices(planes: [f32; 2], fov: f32, depth_inverted: bool) -> Option<([[f32; 4]; 4], [[f32; 4]; 4])> {
+    let camera = CAMERA_SOURCE.get().and_then(|read| read())?;
+    view_matrices_of(&camera, planes, fov, depth_inverted)
+}
+
+/// [`view_matrices`] of a camera read.
+fn view_matrices_of(camera: &Camera, planes: [f32; 2], fov: f32, depth_inverted: bool) -> Option<([[f32; 4]; 4], [[f32; 4]; 4])> {
+    let view = View::of_dispatch(camera, planes, fov, depth_inverted)?;
+    Some((single(&view.from_world), single(&view.to_clip)))
+}
+
 /// Asks each generator whether it is there, and keeps the answers for
 /// [`offered`]: NGX, once [`crate::dlss::prepare`] made it ready, and AMD's
 /// runtime, once [`crate::ffx::prepare`] loaded it. The lines to print:
@@ -3024,5 +3043,57 @@ mod card_time_tests {
         assert_eq!(ran_in_order(sent.into_iter(), 6), [2, 4, 0]);
         assert_eq!(ran_in_order(sent.into_iter(), 7), [2, 4, 0, 3]);
         assert_eq!(ran_in_order(sent.into_iter(), 2), [0usize; 0]);
+    }
+}
+
+#[cfg(test)]
+mod view_matrices_tests {
+    use super::{Camera, view_matrices_of};
+
+    const NEAR: f32 = 0.2;
+    const FAR: f32 = 900.0;
+    const FOV_DEGREES: f32 = 60.0;
+    const ASPECT: f32 = 16.0 / 9.0;
+
+    fn camera(at: [f32; 3]) -> Camera {
+        Camera {
+            matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [at[0], at[1], at[2], 1.0]],
+            near: NEAR,
+            far: FAR,
+            fov_degrees: FOV_DEGREES,
+            aspect: ASPECT,
+        }
+    }
+
+    #[test]
+    fn a_camera_at_the_origin_gives_the_identity_and_the_dispatchs_projection() {
+        // The dispatch's planes swapped, its depth inverted, as the title's.
+        let (from_world, to_clip) =
+            view_matrices_of(&camera([0.0; 3]), [FAR, NEAR], FOV_DEGREES.to_radians(), true).expect("a camera");
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        assert_eq!(from_world, identity);
+        let sy = 1.0 / (FOV_DEGREES.to_radians() as f64 / 2.0).tan();
+        let sx = sy / f64::from(ASPECT);
+        let (near, far) = (f64::from(NEAR), f64::from(FAR));
+        let want = [
+            [sx, 0.0, 0.0, 0.0],
+            [0.0, sy, 0.0, 0.0],
+            [0.0, 0.0, near / (far - near), -1.0],
+            [0.0, 0.0, near * far / (far - near), 0.0],
+        ];
+        for (got, want) in to_clip.iter().flatten().zip(want.iter().flatten()) {
+            assert!((f64::from(*got) - want).abs() < 1e-5 * want.abs().max(1.0), "{to_clip:?}");
+        }
+        // No jitter: nothing in the third row's first two columns.
+        assert_eq!((to_clip[2][0], to_clip[2][1]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_moved_camera_has_its_negated_position_in_the_fourth_row() {
+        let (from_world, _) =
+            view_matrices_of(&camera([10.0, -20.0, 30.0]), [FAR, NEAR], FOV_DEGREES.to_radians(), true).unwrap();
+        assert_eq!(from_world[3], [-10.0, 20.0, -30.0, 1.0]);
+        // Not this dispatch's camera (other planes): none.
+        assert!(view_matrices_of(&camera([0.0; 3]), [FAR, 0.5], FOV_DEGREES.to_radians(), true).is_none());
     }
 }

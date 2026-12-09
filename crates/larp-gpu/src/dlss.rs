@@ -334,6 +334,7 @@ fn taken() -> u64 {
 /// first test (module comment), and at every frame until the reset has
 /// taken it.
 pub fn render_frame_begins() {
+    RENDER_FRAMES.fetch_add(1, Relaxed);
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
     let taken_taa = TAKEN_TAA.load(Relaxed);
@@ -345,6 +346,15 @@ pub fn render_frame_begins() {
         // and render threads.
         unsafe { (request as *mut u8).write_volatile(1) };
     }
+}
+
+/// The frames the title's render thread has begun ([`render_frame_begins`]):
+/// what Ray Reconstruction matches the G-buffer it saw to its upscaler
+/// dispatch by (`crate::dlssrr`). 0 while the hook never ran.
+static RENDER_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn render_frame() -> u64 {
+    RENDER_FRAMES.load(Relaxed)
 }
 
 /// The upscaler that answers as the title was last told, or as asked

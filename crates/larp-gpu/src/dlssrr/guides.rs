@@ -1,26 +1,777 @@
 //! Ray Reconstruction's guide buffers, made by a pass of ours from the
-//! title's G-buffer.
+//! title's G-buffer (NVIDIA's RR guide 3.4.1 to 3.4.4).
+//!
+//! # Where the G-buffer is taken
+//!
+//! The one program that reads the whole G-buffer in one dispatch is the
+//! title's material classing, `tiled_lighting:CS_GenerateMaterialMasks`
+//! ([`ANCHOR`]; `DENOISING-RR-BRIEF.md` 10a): at its dispatch
+//! (`crate::draw`), its three targets GB0 to GB2 are copied into textures of
+//! ours ([`at_anchor`]), and the copies are stamped with the title's render
+//! frame (`crate::dlss::render_frame`). Whether the title writes the targets
+//! again before its upscaler's dispatch is not known, so they are copied
+//! where they are read; the copies come in two sets, one a frame, so that a
+//! frame's copy never overwrites what the frame before still reads.
+//!
+//! # The pass ([`record`])
+//!
+//! At the upscaler's dispatch, `guides.hlsl` turns the frame's copies and
+//! the dispatch's depth into the three guides, at the render size, in
+//! textures of ours resting in the non-pixel shader resource state NGX
+//! reads its inputs in: diffuse albedo (sRGB decoded), specular albedo (the
+//! guide's `EnvBRDFApprox2` of F0, the squared roughness and N.V) and
+//! world normals with the perceptual roughness in their fourth channel
+//! (`DLSS.Roughness.Mode` packed); the sky (depth at the far value) has the
+//! guide's defaults. N.V needs the camera; without it N.V is 1.
+//!
+//! Copies one frame old are used once ([`Stamps`]); older ones never: a
+//! frame with no G-buffer of its own (a menu, the pause map, a video) has
+//! no guides, and Ray Reconstruction gives way to Super Resolution.
+//!
+//! Some materials keep other data in GB2.gb (eyes: a vector) and the
+//! guides read it as F0 all the same: their specular albedo is off.
+//!
+//! A failure that will not change (a G-buffer format not 8-bit RGBA, the
+//! compiler, the host's objects) gives the guides up for the run, said once.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::core::Interface;
+
+use crate::descriptor::View;
 use crate::host::HostList;
+use crate::object::This;
+
+/// The pass's source, compiled at its first use.
+pub(crate) const SHADER: &str = include_str!("guides.hlsl");
+
+/// The program that reads the whole G-buffer: the first 16 digits of its
+/// container's hash, as the layer prints it.
+pub(crate) const ANCHOR: &str = "f0c91b4d2578f5bf";
+/// The entries of its table (user data 4, 32-byte views: the listing's
+/// dword offset over 8) holding GB0 (t115, dword 584), GB1 (t116, 1168)
+/// and GB2 (t117, 752).
+pub(crate) const ANCHOR_ENTRIES: [u32; 3] = [73, 146, 94];
+
+/// [`ANCHOR_ENTRIES`] if `hash` is the anchor's program.
+pub(crate) fn anchor_entries(hash: &str) -> Option<[u32; 3]> {
+    hash.get(..16).is_some_and(|h| h.eq_ignore_ascii_case(ANCHOR)).then_some(ANCHOR_ENTRIES)
+}
 
 /// This frame's guide buffers, the host textures, each resting in the
-/// non-pixel shader resource layout NGX reads its inputs in.
+/// non-pixel shader resource state.
 pub(crate) struct Guides {
     pub(crate) diffuse: *mut c_void,
     pub(crate) specular: *mut c_void,
     pub(crate) normals_roughness: *mut c_void,
 }
 
-/// Whether the title's G-buffer was seen for this frame. Not yet: no frame
-/// has guide buffers, so Ray Reconstruction never runs.
-pub(crate) fn seen() -> bool {
-    false
+/// What a G-buffer copy is for an upscaler dispatch of a render frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Take {
+    /// Copied in this frame.
+    Fresh,
+    /// Copied in the frame before, and not used so yet.
+    Reused,
+    None,
 }
 
-/// At the upscaler's dispatch: the pass recorded into `list`, and its
-/// textures. None: no G-buffer was seen for this frame.
-pub(crate) fn record(_list: &HostList, _state: &mut crate::draw::State, _render: [u32; 2]) -> Option<Guides> {
-    None
+/// The render frame the last copy was made in, and the last copy used one
+/// frame late.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Stamps {
+    anchor: Option<u64>,
+    reused: Option<u64>,
+}
+
+impl Stamps {
+    /// The G-buffer was copied in frame `frame`.
+    pub(crate) fn anchored(&mut self, frame: u64) {
+        self.anchor = Some(frame);
+    }
+
+    fn peek(&self, now: u64) -> Take {
+        match self.anchor {
+            // No frame clock: nothing tells a copy's frame.
+            _ if now == 0 => Take::None,
+            Some(a) if a == now => Take::Fresh,
+            Some(a) if a + 1 == now && self.reused != Some(a) => Take::Reused,
+            _ => Take::None,
+        }
+    }
+
+    /// Whether frame `now` has a copy to use.
+    pub(crate) fn seen(&self, now: u64) -> bool {
+        self.peek(now) != Take::None
+    }
+
+    /// The copy for frame `now`, and a late one marked used.
+    pub(crate) fn take(&mut self, now: u64) -> Take {
+        let take = self.peek(now);
+        if take == Take::Reused {
+            self.reused = self.anchor;
+        }
+        take
+    }
+}
+
+/// The shader's constants (`guides.hlsl` `cbuffer Guides`).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Constants {
+    pub(crate) size: [u32; 2],
+    pub(crate) flags: u32,
+    pub(crate) depth_ratio: f32,
+    pub(crate) right: [f32; 4],
+    pub(crate) up: [f32; 4],
+    pub(crate) back: [f32; 4],
+    pub(crate) ray_scale: [f32; 2],
+    pub(crate) pad: [f32; 2],
+}
+
+const CONSTANTS: u32 = (size_of::<Constants>() / 4) as u32;
+const F_CAMERA: u32 = 1;
+const F_DEPTH_INVERTED: u32 = 2;
+
+/// The typeless format a G-buffer target of `format` is copied into, and
+/// the one the pass reads the copy through (its bytes as stored): 8-bit
+/// RGBA only.
+pub(crate) fn gbuffer_formats(format: DXGI_FORMAT) -> Option<(DXGI_FORMAT, DXGI_FORMAT)> {
+    match format {
+        DXGI_FORMAT_R8G8B8A8_TYPELESS | DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => {
+            Some((DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM))
+        }
+        DXGI_FORMAT_B8G8R8A8_TYPELESS | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => {
+            Some((DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM))
+        }
+        _ => None,
+    }
+}
+
+/// The state our textures rest in between lists: what NGX reads its inputs
+/// in, and our pass reads the copies in.
+const REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+/// A copy's identity: width, height, levels, format of the title's target.
+type Key = (u64, u32, u16, i32);
+
+/// One frame's copies of GB0 to GB2, each with the format the pass reads it in.
+#[derive(Clone)]
+struct CopySet {
+    textures: [ID3D12Resource; 3],
+    keys: [Key; 3],
+    views: [DXGI_FORMAT; 3],
+}
+
+struct Anchor {
+    stamps: Stamps,
+    /// The set the last copy went to.
+    set: usize,
+    sets: [Option<CopySet>; 2],
+}
+
+static ANCHOR_STATE: Mutex<Anchor> = Mutex::new(Anchor { stamps: Stamps { anchor: None, reused: None }, set: 0, sets: [None, None] });
+
+/// Why the guides were given up for the run.
+static GIVEN_UP: OnceLock<String> = OnceLock::new();
+/// Since the start: copies at the anchor, passes, late copies used, upscaler
+/// dispatches with no copy to use.
+static COPIED: AtomicU64 = AtomicU64::new(0);
+static PASSES: AtomicU64 = AtomicU64::new(0);
+static REUSED: AtomicU64 = AtomicU64::new(0);
+static MISSED: AtomicU64 = AtomicU64::new(0);
+
+fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn give_up(why: String) {
+    if GIVEN_UP.set(why.clone()).is_ok() {
+        tracing::warn!("Ray Reconstruction: guide buffers given up for the run, DLSS Super Resolution runs: {why}");
+    }
+}
+
+/// Why the guides cannot be made in this run, if so.
+pub(crate) fn given_up() -> Option<&'static str> {
+    GIVEN_UP.get().map(String::as_str)
+}
+
+/// Whether this frame has a copy of the title's G-buffer to make guides of.
+pub(crate) fn seen() -> bool {
+    GIVEN_UP.get().is_none() && held(&ANCHOR_STATE).stamps.seen(crate::dlss::render_frame())
+}
+
+/// A texture of ours, made in [`REST`].
+fn make_texture(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, what: &str) -> Option<ID3D12Resource> {
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let mut made: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation of a texture.
+    let result = unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, desc, REST, None, &mut made) };
+    match (result, made) {
+        (Ok(()), Some(t)) => {
+            crate::hostmem::committed(crate::hostmem::Pool::RayReconstruction, &heap, &t);
+            crate::residency::set_resource(device, &t, crate::residency::Priority::Critical);
+            Some(t)
+        }
+        (result, _) => {
+            give_up(format!("{what} could not be made ({}x{}, format {}: {result:?})", desc.Width, desc.Height, desc.Format.0));
+            None
+        }
+    }
+}
+
+/// Copies of the title's three targets (`sources`), made for their sizes
+/// and formats if `old` is not.
+fn copy_set(device: &ID3D12Device, sources: &[&ID3D12Resource; 3], old: Option<&CopySet>) -> Option<CopySet> {
+    let descs = sources.map(|t| {
+        // SAFETY: a live resource.
+        unsafe { t.GetDesc() }
+    });
+    let keys = descs.map(|d| (d.Width, d.Height, d.MipLevels, d.Format.0));
+    if let Some(old) = old.filter(|o| o.keys == keys) {
+        return Some(old.clone());
+    }
+    let mut textures = Vec::with_capacity(3);
+    let mut views = [DXGI_FORMAT_UNKNOWN; 3];
+    for (k, desc) in descs.iter().enumerate() {
+        let plain = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1;
+        let Some((typeless, view)) = gbuffer_formats(desc.Format).filter(|_| plain) else {
+            give_up(format!(
+                "G-buffer target GB{k} is not a plain 8-bit RGBA texture (format {}, {} slices, {} samples)",
+                desc.Format.0, desc.DepthOrArraySize, desc.SampleDesc.Count
+            ));
+            return None;
+        };
+        let ours = D3D12_RESOURCE_DESC {
+            Format: typeless,
+            Alignment: 0,
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+            ..*desc
+        };
+        textures.push(make_texture(device, &ours, "a copy of the G-buffer")?);
+        views[k] = view;
+    }
+    let textures: [ID3D12Resource; 3] = textures.try_into().ok()?;
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Relaxed) {
+        tracing::info!(
+            gb0 = ?keys[0],
+            gb1 = ?keys[1],
+            gb2 = ?keys[2],
+            "Ray Reconstruction: copies of the G-buffer made (width, height, levels, format of each target)"
+        );
+    }
+    Some(CopySet { textures, keys, views })
+}
+
+/// The title texture a view of the anchor's table names: a view of a
+/// texture object, or of a texture the title placed in memory as the
+/// object made for that memory.
+fn texture_of(view: Option<View>) -> Option<This> {
+    match view? {
+        View::Shader(r, _) => Some(r as This),
+        placed @ View::Placed(..) => match crate::descriptor::host::placed_texture(&placed)? {
+            View::Shader(r, _) => Some(r as This),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What the card's time in the anchor's copies goes under (`crate::cardzones`).
+const CARD_COPY: &str = "layer: DLSS ray reconstruction's copy of the G-buffer";
+
+/// At the anchor's dispatch (`crate::draw`), after its bind: `views` are the
+/// views its table has at [`ANCHOR_ENTRIES`]. GB0 to GB2 are copied into
+/// this frame's set, recorded into `list` ahead of the dispatch, and the
+/// set is stamped with the render frame.
+pub(crate) fn at_anchor(list: &HostList, views: [Option<View>; 3]) {
+    if GIVEN_UP.get().is_some() {
+        return;
+    }
+    let titles = views.map(texture_of);
+    let hosts = titles.map(|t| t.and_then(crate::resource::host_copy));
+    let [Some(t0), Some(t1), Some(t2)] = titles else {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!(
+                found = ?titles.map(|t| t.is_some()),
+                "Ray Reconstruction: the G-buffer program's views name no texture where GB0 to GB2 are expected; no \
+                 guides this frame (said once)"
+            );
+        }
+        return;
+    };
+    let [Some(h0), Some(h1), Some(h2)] = hosts else { return };
+    let Some(host) = crate::host::host() else { return };
+    let now = crate::dlss::render_frame();
+    let mut anchor = held(&ANCHOR_STATE);
+    let set = (now & 1) as usize;
+    let sources = [&h0.texture, &h1.texture, &h2.texture];
+    let Some(copies) = copy_set(&host.device, &sources, anchor.sets[set].as_ref()) else { return };
+    anchor.sets[set] = Some(copies.clone());
+    crate::cardzones::own(list, CARD_COPY);
+    const COPY_SOURCE: u32 = 0x800;
+    for title in [t0, t1, t2] {
+        crate::list::uses(list, title, COPY_SOURCE);
+    }
+    let [c0, c1, c2] = &copies.textures;
+    use crate::host::transition;
+    // SAFETY: an open host list; the title's three textures in the layout
+    // its dispatch reads them in, which a copy may read too
+    // (`crate::barriers`); ours, which every list leaves in [`REST`]; same
+    // sizes and levels, formats of one family.
+    unsafe {
+        list.list.ResourceBarrier(&[
+            transition(c0, REST, D3D12_RESOURCE_STATE_COPY_DEST),
+            transition(c1, REST, D3D12_RESOURCE_STATE_COPY_DEST),
+            transition(c2, REST, D3D12_RESOURCE_STATE_COPY_DEST),
+        ]);
+        for (ours, theirs) in copies.textures.iter().zip(sources) {
+            list.list.CopyResource(ours, theirs);
+        }
+        list.list.ResourceBarrier(&[
+            transition(c0, D3D12_RESOURCE_STATE_COPY_DEST, REST),
+            transition(c1, D3D12_RESOURCE_STATE_COPY_DEST, REST),
+            transition(c2, D3D12_RESOURCE_STATE_COPY_DEST, REST),
+        ]);
+    }
+    for texture in &copies.textures {
+        list.keep(texture);
+    }
+    // The title's host textures outlive a release of theirs until the list has run.
+    list.hold(Box::new([h0, h1, h2]));
+    anchor.stamps.anchored(now);
+    anchor.set = set;
+    COPIED.fetch_add(1, Relaxed);
+}
+
+/// Views in our heap, used as a ring: a pass writes seven (four shader
+/// views, three unordered access views), which last until its list has run.
+const PASS_VIEWS: u32 = 7;
+const VIEWS: u32 = PASS_VIEWS * 32;
+
+/// The guide textures at a render size, and their formats.
+struct Outputs {
+    size: [u32; 2],
+    textures: [ID3D12Resource; 3],
+    formats: [DXGI_FORMAT; 3],
+}
+
+/// What the pass records with: the heap of its views, the root signature,
+/// the pipeline (made at its first pass, None if it could not be), and the
+/// guide textures.
+struct Pass {
+    views: ID3D12DescriptorHeap,
+    cpu: usize,
+    gpu: u64,
+    step: u32,
+    next: AtomicU32,
+    root: ID3D12RootSignature,
+    pipeline: OnceLock<Option<ID3D12PipelineState>>,
+    outputs: Mutex<Option<Outputs>>,
+}
+
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Pass {}
+// SAFETY: as above.
+unsafe impl Sync for Pass {}
+
+fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
+    static PASS: OnceLock<Option<Pass>> = OnceLock::new();
+    PASS.get_or_init(|| Pass::new(device).map_err(|e| give_up(format!("its heap or root signature ({e})"))).ok())
+        .as_ref()
+}
+
+impl Pass {
+    fn new(device: &ID3D12Device) -> windows::core::Result<Pass> {
+        let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        // t0 to t3, then u0 to u2.
+        let ranges = [
+            D3D12_DESCRIPTOR_RANGE {
+                RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                NumDescriptors: 4,
+                BaseShaderRegister: 0,
+                RegisterSpace: 0,
+                OffsetInDescriptorsFromTableStart: 0,
+            },
+            D3D12_DESCRIPTOR_RANGE {
+                RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+                NumDescriptors: 3,
+                BaseShaderRegister: 0,
+                RegisterSpace: 0,
+                OffsetInDescriptorsFromTableStart: 4,
+            },
+        ];
+        let params = [
+            crate::host::root_param_constants(0, CONSTANTS),
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                        NumDescriptorRanges: ranges.len() as u32,
+                        pDescriptorRanges: ranges.as_ptr(),
+                    },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+        ];
+        let desc = D3D12_ROOT_SIGNATURE_DESC {
+            NumParameters: params.len() as u32,
+            pParameters: params.as_ptr(),
+            NumStaticSamplers: 0,
+            pStaticSamplers: std::ptr::null(),
+            Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+        };
+        // SAFETY: the description points at the live parameters and ranges;
+        // the blob's bytes are used before it is dropped; plain heap
+        // creation and queries.
+        unsafe {
+            let mut blob: Option<windows::Win32::Graphics::Direct3D::ID3DBlob> = None;
+            D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)?;
+            let blob = blob.ok_or_else(windows::core::Error::empty)?;
+            let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+            let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes)?;
+            let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: kind,
+                NumDescriptors: VIEWS,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?;
+            Ok(Pass {
+                cpu: views.GetCPUDescriptorHandleForHeapStart().ptr,
+                gpu: views.GetGPUDescriptorHandleForHeapStart().ptr,
+                step: device.GetDescriptorHandleIncrementSize(kind),
+                views,
+                next: AtomicU32::new(0),
+                root,
+                pipeline: OnceLock::new(),
+                outputs: Mutex::new(None),
+            })
+        }
+    }
+
+    fn pipeline(&self, device: &ID3D12Device) -> Option<&ID3D12PipelineState> {
+        self.pipeline
+            .get_or_init(|| {
+                let made = (|| {
+                    use windows::core::s;
+                    let code = crate::host::compile(SHADER, s!("main"), s!("cs_5_1"))?;
+                    // SAFETY: the description points at the live code and root
+                    // signature through the call.
+                    unsafe {
+                        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                            pRootSignature: std::mem::transmute_copy(&self.root),
+                            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                            ..Default::default()
+                        })
+                    }
+                })();
+                made.map_err(|e| give_up(format!("its pipeline ({e})"))).ok()
+            })
+            .as_ref()
+    }
+
+    /// The guide textures for a render size: the ones there are if they
+    /// have it, else new ones.
+    fn outputs(&self, device: &ID3D12Device, size: [u32; 2]) -> Option<([ID3D12Resource; 3], [DXGI_FORMAT; 3])> {
+        let mut outputs = held(&self.outputs);
+        if let Some(o) = outputs.as_ref().filter(|o| o.size == size) {
+            return Some((o.textures.clone(), o.formats));
+        }
+        // Three channels, linear (G-3.4.1, 3.4.2); the normals in 16-bit
+        // floats with the roughness (G-3.4.3, 3.4.4).
+        let albedo = if crate::sharpen::usable(device, DXGI_FORMAT_R11G11B10_FLOAT) {
+            DXGI_FORMAT_R11G11B10_FLOAT
+        } else {
+            DXGI_FORMAT_R16G16B16A16_FLOAT
+        };
+        let formats = [albedo, albedo, DXGI_FORMAT_R16G16B16A16_FLOAT];
+        let mut textures = Vec::with_capacity(3);
+        for (format, what) in formats.iter().zip(["the diffuse albedo guide", "the specular albedo guide", "the normals guide"]) {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(size[0].max(1)),
+                Height: size[1].max(1),
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: *format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            textures.push(make_texture(device, &desc, what)?);
+        }
+        let textures: [ID3D12Resource; 3] = textures.try_into().ok()?;
+        tracing::info!(
+            size = format_args!("{}x{}", size[0], size[1]),
+            albedo_format = albedo.0,
+            "Ray Reconstruction: guide buffers made for the render size"
+        );
+        *outputs = Some(Outputs { size, textures: textures.clone(), formats });
+        Some((textures, formats))
+    }
+}
+
+/// What the card's time in the pass goes under (`crate::cardzones`).
+const CARD_PASS: &str = "layer: DLSS ray reconstruction's guide buffers";
+
+/// The camera for the pass: the shader's axes and ray slopes from the
+/// dispatch's world-to-view and view-to-clip ([`crate::dlssfg::view_matrices`]).
+fn camera_constants(constants: &mut Constants, from_world: &[[f32; 4]; 4], to_clip: &[[f32; 4]; 4]) {
+    // The world-to-view rotation's columns are the camera's axes in the world.
+    let column = |j: usize| [from_world[0][j], from_world[1][j], from_world[2][j], 0.0];
+    constants.right = column(0);
+    constants.up = column(1);
+    constants.back = column(2);
+    constants.ray_scale = [1.0 / to_clip[0][0], 1.0 / to_clip[1][1]];
+    constants.flags |= F_CAMERA;
+}
+
+/// At the upscaler's dispatch: the pass recorded into `list` for a render
+/// size of `render`, from this frame's copies (or the frame before's, once)
+/// and the dispatch's depth (`depth`, the host texture, readable by
+/// shaders; `depth_inverted`: near 1, far 0), with the camera's matrices
+/// where there are some; and its textures. None: no copy for this frame,
+/// or the guides were given up. The title's next draw or dispatch sets its
+/// own state again.
+pub(crate) fn record(
+    list: &HostList,
+    state: &mut crate::draw::State,
+    render: [u32; 2],
+    depth: *mut c_void,
+    depth_inverted: bool,
+    camera: Option<&([[f32; 4]; 4], [[f32; 4]; 4])>,
+) -> Option<Guides> {
+    if GIVEN_UP.get().is_some() {
+        return None;
+    }
+    let copies = {
+        let mut anchor = held(&ANCHOR_STATE);
+        match anchor.stamps.take(crate::dlss::render_frame()) {
+            Take::None => {
+                MISSED.fetch_add(1, Relaxed);
+                return None;
+            }
+            Take::Reused => REUSED.fetch_add(1, Relaxed),
+            Take::Fresh => 0,
+        };
+        let set = anchor.set;
+        anchor.sets[set].clone()?
+    };
+    // SAFETY: the host texture of the dispatch's depth, alive through this call.
+    let depth = unsafe { ID3D12Resource::from_raw_borrowed(&depth) }?;
+    let host = crate::host::host()?;
+    let pass = pass(&host.device)?;
+    let pipeline = pass.pipeline(&host.device)?;
+    let (outputs, formats) = pass.outputs(&host.device, render)?;
+    let mut constants = Constants { size: render, depth_ratio: 0.05, ..Default::default() };
+    if depth_inverted {
+        constants.flags |= F_DEPTH_INVERTED;
+    }
+    if let Some((from_world, to_clip)) = camera {
+        camera_constants(&mut constants, from_world, to_clip);
+    }
+    let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / PASS_VIEWS) * PASS_VIEWS;
+    let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
+    let srv = |format: DXGI_FORMAT| D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: format,
+        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
+        },
+    };
+    let uav = |format: DXGI_FORMAT| D3D12_UNORDERED_ACCESS_VIEW_DESC {
+        Format: format,
+        ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
+    };
+    // SAFETY: a live resource.
+    let depth_format = crate::mvfg::read_format(unsafe { depth.GetDesc() }.Format);
+    use crate::host::transition;
+    let to_write = |t: &ID3D12Resource| transition(t, REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    let to_rest = |t: &ID3D12Resource| transition(t, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, REST);
+    crate::cardzones::own(list, CARD_PASS);
+    #[cfg(feature = "diagnostics")]
+    list.note_op(|| "Ray Reconstruction guide buffers (ours): from the G-buffer's copies and the depth".to_owned());
+    let l = &list.list;
+    // SAFETY: an open list; slots of our heap; our textures, which the list
+    // keeps, and the dispatch's depth, live; our heap, root signature and
+    // pipeline, live as long as the process; constants of the root
+    // signature's count.
+    unsafe {
+        for (k, (texture, format)) in copies.textures.iter().zip(copies.views).enumerate() {
+            host.device.CreateShaderResourceView(texture, Some(&srv(format)), cpu(k as u32));
+        }
+        host.device.CreateShaderResourceView(depth, Some(&srv(depth_format)), cpu(3));
+        for (k, (texture, format)) in outputs.iter().zip(formats).enumerate() {
+            host.device.CreateUnorderedAccessView(texture, None::<&ID3D12Resource>, Some(&uav(format)), cpu(4 + k as u32));
+        }
+        l.ResourceBarrier(&[to_write(&outputs[0]), to_write(&outputs[1]), to_write(&outputs[2])]);
+        l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
+        l.SetComputeRootSignature(&pass.root);
+        l.SetPipelineState(pipeline);
+        l.SetComputeRoot32BitConstants(0, CONSTANTS, (&raw const constants).cast(), 0);
+        l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) });
+        l.Dispatch(render[0].div_ceil(8), render[1].div_ceil(8), 1);
+        l.ResourceBarrier(&[to_rest(&outputs[0]), to_rest(&outputs[1]), to_rest(&outputs[2])]);
+    }
+    for texture in outputs.iter().chain(&copies.textures) {
+        list.keep(texture);
+    }
+    state.after_foreign(list);
+    PASSES.fetch_add(1, Relaxed);
+    Some(Guides {
+        diffuse: outputs[0].as_raw(),
+        specular: outputs[1].as_raw(),
+        normals_roughness: outputs[2].as_raw(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Constants, Stamps, Take, anchor_entries, gbuffer_formats};
+
+    #[test]
+    fn the_anchor_is_the_material_classing_by_its_hash() {
+        assert_eq!(anchor_entries("f0c91b4d2578f5bf"), Some([73, 146, 94]));
+        assert_eq!(anchor_entries("F0C91B4D2578F5BF"), Some([73, 146, 94]));
+        assert_eq!(anchor_entries("f0c91b4d2578f5bf0123"), Some([73, 146, 94]));
+        // The lighting combine reads no G-buffer; a short or other hash is none.
+        assert_eq!(anchor_entries("ab619d0b7b7684d2"), None);
+        assert_eq!(anchor_entries("f0c91b4d"), None);
+        assert_eq!(anchor_entries(""), None);
+    }
+
+    #[test]
+    fn this_frames_guides_are_fresh() {
+        let mut s = Stamps::default();
+        s.anchored(7);
+        assert!(s.seen(7));
+        assert_eq!(s.take(7), Take::Fresh);
+        assert_eq!(s.take(7), Take::Fresh);
+    }
+
+    #[test]
+    fn one_frame_old_guides_are_used_once() {
+        let mut s = Stamps::default();
+        s.anchored(7);
+        assert_eq!(s.take(7), Take::Fresh);
+        // Frame 8 has no G-buffer of its own (yet): 7's once.
+        assert!(s.seen(8));
+        assert_eq!(s.take(8), Take::Reused);
+        assert!(!s.seen(8));
+        assert_eq!(s.take(8), Take::None);
+        // A title whose recording runs a frame behind the clock: each
+        // frame's guides are one old, and each is used.
+        s.anchored(8);
+        assert_eq!(s.take(9), Take::Reused);
+        s.anchored(9);
+        assert_eq!(s.take(10), Take::Reused);
+    }
+
+    #[test]
+    fn a_frame_without_its_guides_falls_back() {
+        let mut s = Stamps::default();
+        assert!(!s.seen(1));
+        assert_eq!(s.take(1), Take::None);
+        s.anchored(3);
+        assert!(!s.seen(5));
+        assert_eq!(s.take(5), Take::None);
+        // No frame clock (the hook missing): never.
+        let mut s = Stamps::default();
+        s.anchored(0);
+        assert!(!s.seen(0));
+        assert_eq!(s.take(0), Take::None);
+    }
+
+    #[test]
+    fn the_constants_are_laid_out_as_the_shaders_cbuffer() {
+        use std::mem::offset_of;
+        // guides.hlsl: uint2 size; uint flags; float depth_ratio;
+        // float4 right, up, back; float2 ray_scale; float2 pad.
+        assert_eq!(offset_of!(Constants, size), 0);
+        assert_eq!(offset_of!(Constants, flags), 8);
+        assert_eq!(offset_of!(Constants, right), 16);
+        assert_eq!(offset_of!(Constants, up), 32);
+        assert_eq!(offset_of!(Constants, back), 48);
+        assert_eq!(offset_of!(Constants, ray_scale), 64);
+        assert_eq!(size_of::<Constants>(), 80);
+        let hlsl = super::SHADER;
+        for name in ["uint2 size", "uint flags", "float depth_ratio", "float4 right", "float4 up", "float4 back", "float2 ray_scale"] {
+            assert!(hlsl.contains(name), "{name}");
+        }
+    }
+
+    /// The RR guide's appendix (`EnvBRDFApprox2`), written again from its
+    /// text, with three values worked out apart from it (float64).
+    fn env_brdf_approx2(specular: [f32; 3], alpha: f32, nov: f32) -> [f32; 3] {
+        let nov = nov.abs();
+        let x = [1.0, nov, nov * nov, nov * nov * nov];
+        let y = [1.0, alpha, alpha * alpha, alpha * alpha * alpha];
+        // float2x2 / float3x3 rows, mul(M, v): each row dotted with v.
+        let m2x2 = |m: [f32; 4], v: [f32; 2]| [m[0] * v[0] + m[1] * v[1], m[2] * v[0] + m[3] * v[1]];
+        let m3x3 = |m: [f32; 9], v: [f32; 3]| {
+            [0, 1, 2].map(|r| m[r * 3] * v[0] + m[r * 3 + 1] * v[1] + m[r * 3 + 2] * v[2])
+        };
+        let dot2 = |a: [f32; 2], b: [f32; 2]| a[0] * b[0] + a[1] * b[1];
+        let dot3 = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let m1 = [0.99044, -1.28514, 1.29678, -0.755907];
+        let m2 = [1.0, 2.92338, 59.4188, 20.3225, -27.0302, 222.592, 121.563, 626.13, 316.627];
+        let m3 = [0.0365463, 3.32707, 9.0632, -9.04756];
+        let m4 = [1.0, 3.59685, -1.36772, 9.04401, -16.3174, 9.22949, 5.56589, 19.7886, -20.2123];
+        let mut bias = dot2(m2x2(m1, [x[0], x[1]]), [y[0], y[1]]) / dot3(m3x3(m2, [x[0], x[1], x[3]]), [y[0], y[1], y[3]]);
+        let scale = dot2(m2x2(m3, [x[0], x[1]]), [y[0], y[1]]) / dot3(m3x3(m4, [x[0], x[2], x[3]]), [y[0], y[1], y[3]]);
+        bias *= (specular[1] * 50.0).clamp(0.0, 1.0);
+        specular.map(|s| s * scale.max(0.0) + bias.max(0.0))
+    }
+
+    #[test]
+    fn the_specular_albedo_formula_gives_the_values_worked_out_apart() {
+        let close = |got: [f32; 3], want: [f32; 3]| {
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() < 2e-5)
+        };
+        let got = env_brdf_approx2([0.04; 3], 0.25, 1.0);
+        assert!(close(got, [0.035462; 3]), "{got:?}");
+        let got = env_brdf_approx2([0.04; 3], 0.5, 0.2);
+        assert!(close(got, [0.059620; 3]), "{got:?}");
+        let got = env_brdf_approx2([1.0, 0.77, 0.34], 0.01, 1.0);
+        assert!(close(got, [1.035422, 0.797275, 0.352044]), "{got:?}");
+        // The shader has the same matrices, digit for digit.
+        for literal in ["0.99044", "-1.28514", "1.29678", "-0.755907", "2.92338", "59.4188", "20.3225", "-27.0302",
+            "222.592", "121.563", "626.13", "316.627", "0.0365463", "3.32707", "9.0632", "-9.04756", "3.59685",
+            "-1.36772", "9.04401", "-16.3174", "9.22949", "5.56589", "19.7886", "-20.2123"]
+        {
+            assert!(super::SHADER.contains(literal), "{literal}");
+        }
+    }
+
+    /// The system's compiler takes the pass as the layer compiles it at its
+    /// first use (cs_5_1, `crate::host::compile`).
+    #[cfg(windows)]
+    #[test]
+    fn the_guide_shader_compiles() {
+        use windows::core::s;
+        let code = crate::host::compile(super::SHADER, s!("main"), s!("cs_5_1"));
+        assert!(code.as_ref().is_ok_and(|c| !c.is_empty()), "{:?}", code.err());
+    }
+
+    #[test]
+    fn only_eight_bit_rgba_g_buffer_targets_are_read() {
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        for f in [DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB] {
+            assert_eq!(gbuffer_formats(f), Some((DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM)));
+        }
+        for f in [DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB] {
+            assert_eq!(gbuffer_formats(f), Some((DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM)));
+        }
+        for f in [DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UINT] {
+            assert_eq!(gbuffer_formats(f), None, "{f:?}");
+        }
+    }
 }

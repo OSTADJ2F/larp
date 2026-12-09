@@ -37,6 +37,8 @@ use crate::host::HostList;
 
 mod guides;
 
+pub(crate) use guides::{anchor_entries, at_anchor};
+
 /// Whether NGX offers Ray Reconstruction, set once by [`crate::dlss::prepare`].
 static AVAILABLE: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -291,11 +293,18 @@ pub fn status() -> String {
         .unwrap_or_else(|e| e.into_inner())
         .filter(|&(_, frame)| now.saturating_sub(frame) <= STALE_FRAMES)
         .map(|(made, _)| made);
-    status_of(asked(), available(), GIVEN_UP.get().map(String::as_str), dlss, last)
+    status_of(asked(), available(), guides::given_up(), GIVEN_UP.get().map(String::as_str), dlss, last)
 }
 
 /// [`status`] from what it reads.
-fn status_of(asked: bool, available: Result<(), &str>, given_up: Option<&str>, dlss: bool, last: Option<Made>) -> String {
+fn status_of(
+    asked: bool,
+    available: Result<(), &str>,
+    guides_given_up: Option<&str>,
+    given_up: Option<&str>,
+    dlss: bool,
+    last: Option<Made>,
+) -> String {
     use larp_core::i18n::{format, text};
     if !asked {
         return text("status.rr_off").to_owned();
@@ -303,7 +312,7 @@ fn status_of(asked: bool, available: Result<(), &str>, given_up: Option<&str>, d
     if !dlss {
         return text("status.rr_needs_dlss").to_owned();
     }
-    if let Err(why) = available {
+    if let Err(why) = available.and(guides_given_up.map_or(Ok(()), Err)) {
         return format("status.rr_not_available", &[&why]);
     }
     if let Some(why) = given_up {
@@ -340,9 +349,7 @@ pub(crate) struct Inputs {
     pub(crate) frame_ms: f32,
     pub(crate) reset: bool,
     pub(crate) dispatch: u64,
-    #[allow(dead_code)] // (the camera's matrices)
     pub(crate) planes: [f32; 2],
-    #[allow(dead_code)] // (the camera's matrices)
     pub(crate) fov: f32,
 }
 
@@ -498,8 +505,19 @@ pub(crate) fn evaluate(
 ) -> Option<(u32, bool)> {
     let _zone = larp_tracy::zone!("upscaler: ray reconstruction");
     let quality = rr_mode(inputs.render[0] as f32 / inputs.upscale[0].max(1) as f32)?;
+    let depth_inverted = inputs.ffx_flags & FFX_DEPTH_INVERTED != 0;
+    // The camera's matrices at this dispatch, if the title's record is its camera.
+    let camera = crate::dlssfg::view_matrices(inputs.planes, inputs.fov, depth_inverted);
+    if camera.is_none() {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(
+                "Ray Reconstruction: no camera for the upscaler's dispatch; the specular albedo takes N.V as 1 and no hit distance is given (said once)"
+            );
+        }
+    }
+    let guides = guides::record(list, state, inputs.render, inputs.depth, depth_inverted, camera.as_ref())?;
     crate::cardzones::own(list, CARD_RAY_RECONSTRUCTION);
-    let guides = guides::record(list, state, inputs.render)?;
     let asked = Made { render: inputs.render, output: inputs.upscale, preset: preset() };
     let raw = list.list.as_raw();
     let mut made_here = false;
@@ -669,16 +687,18 @@ mod status_tests {
     #[test]
     fn the_status_says_what_runs_or_why_nothing_does() {
         let made = Made { render: [1488, 832], output: [2560, 1440], preset: 6 };
-        assert!(status_of(false, Ok(()), None, true, Some(made)).starts_with("Off"));
-        let s = status_of(true, Ok(()), None, false, None);
+        assert!(status_of(false, Ok(()), None, None, true, Some(made)).starts_with("Off"));
+        let s = status_of(true, Ok(()), None, None, false, None);
         assert!(s.contains("DLSS"), "{s}");
-        let s = status_of(true, Err("needs driver 580.0 or newer"), None, true, None);
+        let s = status_of(true, Err("needs driver 580.0 or newer"), None, None, true, None);
         assert!(s.contains("580.0"), "{s}");
-        let s = status_of(true, Ok(()), Some("its evaluation failed (0xbad00004)"), true, Some(made));
+        let s = status_of(true, Ok(()), None, Some("its evaluation failed (0xbad00004)"), true, Some(made));
         assert!(s.contains("0xbad00004"), "{s}");
-        let s = status_of(true, Ok(()), None, true, Some(made));
+        let s = status_of(true, Ok(()), Some("G-buffer target GB1 is not a plain 8-bit RGBA texture"), None, true, None);
+        assert!(s.contains("GB1"), "{s}");
+        let s = status_of(true, Ok(()), None, None, true, Some(made));
         assert!(s.contains('F') && s.contains("1488x832") && s.contains("2560x1440"), "{s}");
-        let s = status_of(true, Ok(()), None, true, None);
+        let s = status_of(true, Ok(()), None, None, true, None);
         assert!(s.contains("G-buffer"), "{s}");
     }
 }

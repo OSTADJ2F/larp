@@ -247,6 +247,7 @@
         "pool.fed_heap": "Grafik-Heap",
         "pool.frame_gen": "Frame-Gen",
         "pool.geometry": "Geometrie",
+        "pool.ray_reconstruction": "Ray Reconstruction",
         "pool.ray_tracing": "Raytracing",
         "pool.read_back": "Rücklesungen",
         "pool.sharpen": "Schärfung",

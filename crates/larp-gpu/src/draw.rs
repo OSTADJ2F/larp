@@ -4313,6 +4313,9 @@ impl State {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
         }
+        if crate::dlssrr::asked() {
+            self.ray_reconstruction_anchor(list, p);
+        }
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
         #[cfg(feature = "diagnostics")]
@@ -4350,6 +4353,24 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Ray Reconstruction's guide buffers are made from the title's G-buffer
+    /// as read by the one program that reads it whole (`crate::dlssrr`): at
+    /// that program's dispatch, bound, the views its table has where the
+    /// G-buffer is expected are handed over, to be copied ahead of it.
+    fn ray_reconstruction_anchor(&self, list: &HostList, p: &HostPipeline) {
+        let Some(stage) = p.stages.first() else { return };
+        let Some(entries) = crate::dlssrr::anchor_entries(&stage.shader.hash) else { return };
+        let roots = self.roots_ref(true);
+        let views = entries.map(|k| {
+            let table = stage.plan.tables.iter().find(|t| t.named.get(k as usize).is_some_and(Option::is_some))?;
+            match roots.get(usize::from(table.slot)) {
+                Some(&Root::Table(first)) => crate::descriptor::view(first + u64::from(k) * 32),
+                _ => None,
+            }
+        });
+        crate::dlssrr::at_anchor(list, views);
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
