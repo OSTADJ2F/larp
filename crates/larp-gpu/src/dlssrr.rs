@@ -180,18 +180,20 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 static RENDER: AtomicU64 = AtomicU64::new(0);
 
 /// Whether Ray Reconstruction is to be evaluated at a dispatch: [`able`], on
-/// a context DLSS answers (not FSR's or DittoSR's), at a render-to-output
-/// ratio `ratio` of a mode it lists ([`rr_mode`]).
-pub(crate) fn armed_for(able: bool, dlss_context: bool, ratio: f32) -> bool {
-    able && dlss_context && rr_mode(ratio).is_some()
+/// a context DLSS answers (not FSR's or DittoSR's), for sizes and a preset
+/// NGX has not refused a feature for (`refused`, [`Slot::refuses`]), at a
+/// render-to-output ratio `ratio` of a mode it lists ([`rr_mode`]).
+pub(crate) fn armed_for(able: bool, dlss_context: bool, refused: bool, ratio: f32) -> bool {
+    able && dlss_context && !refused && rr_mode(ratio).is_some()
 }
 
 /// At each FidelityFX dispatch (`crate::dlss` `dispatch`): whether Ray
 /// Reconstruction is to be evaluated at it ([`armed_for`]); the hooks that
 /// copy its inputs run from here on only while so ([`armed`]), so nothing is
-/// copied where it cannot run (another vendor, FSR, ultra quality, given up).
-pub(crate) fn arm(dlss_context: bool, render: [u32; 2], output: [u32; 2]) -> bool {
-    let armed = armed_for(able(), dlss_context, render[0] as f32 / output[0].max(1) as f32);
+/// copied where it cannot run (another vendor, FSR, ultra quality, a feature
+/// NGX refused, given up).
+pub(crate) fn arm(dlss_context: bool, refused: bool, render: [u32; 2], output: [u32; 2]) -> bool {
+    let armed = armed_for(able(), dlss_context, refused, render[0] as f32 / output[0].max(1) as f32);
     ARMED.store(armed, Relaxed);
     RENDER.store(u64::from(render[0]) | u64::from(render[1]) << 32, Relaxed);
     armed
@@ -310,6 +312,12 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
+    /// Whether NGX refused this context a feature for these sizes and the
+    /// preset asked now (not tried again while they stay, [`evaluate`]).
+    pub(crate) fn refuses(&self, render: [u32; 2], output: [u32; 2]) -> bool {
+        *self.refused.lock().unwrap_or_else(|e| e.into_inner()) == Some(Made { render, output, preset: preset() })
+    }
+
     /// Lets the context's share of its feature go (Super Resolution runs).
     pub(crate) fn release(&self) {
         let old = self.feature.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -894,14 +902,17 @@ mod status_tests {
 
     #[test]
     fn the_hooks_are_armed_only_where_ray_reconstruction_can_run() {
-        assert!(armed_for(true, true, 0.58));
-        assert!(armed_for(true, true, 1.0));
+        assert!(armed_for(true, true, false, 0.58));
+        assert!(armed_for(true, true, false, 1.0));
         // Not able (off, unavailable on this machine, given up).
-        assert!(!armed_for(false, true, 0.58));
+        assert!(!armed_for(false, true, false, 0.58));
         // An FSR or DittoSR context.
-        assert!(!armed_for(true, false, 0.58));
+        assert!(!armed_for(true, false, false, 0.58));
         // Ultra quality, no mode of Ray Reconstruction's.
-        assert!(!armed_for(true, true, 0.77));
+        assert!(!armed_for(true, true, false, 0.77));
+        // NGX refused a feature for these sizes and preset: nothing copied
+        // for it while they stay.
+        assert!(!armed_for(true, true, true, 0.58));
     }
 
     #[test]

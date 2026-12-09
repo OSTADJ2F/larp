@@ -4364,10 +4364,11 @@ impl State {
     /// that program's dispatch, before its bind, the views its table has
     /// where the G-buffer is expected are handed over, to be copied ahead of
     /// it.
-    fn ray_reconstruction_anchor(&self, list: &HostList, p: &HostPipeline) {
+    fn ray_reconstruction_anchor(&mut self, list: &HostList, p: &HostPipeline) {
         let Some(stage) = p.stages.first() else { return };
         let Some((slot, entries)) = crate::dlssrr::anchor_entries(&stage.shader.hash) else { return };
-        crate::dlssrr::at_anchor(list, entries.map(|k| self.compute_view(stage, slot, k)));
+        let views = entries.map(|k| self.compute_view(stage, slot, k));
+        crate::dlssrr::at_anchor(list, self, views);
     }
 
     /// Ray Reconstruction's specular hit distance is the reflections'

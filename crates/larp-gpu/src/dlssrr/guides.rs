@@ -77,6 +77,8 @@ use crate::object::This;
 pub(crate) const SHADER: &str = include_str!("guides.hlsl");
 /// The hit distance's copy's source, compiled at its first use.
 pub(crate) const HIT_SHADER: &str = include_str!("hitcopy.hlsl");
+/// The G-buffer's copy's source, compiled at its first use.
+pub(crate) const GBUFFER_SHADER: &str = include_str!("gbcopy.hlsl");
 
 /// The program that reads the whole G-buffer: the first 16 digits of its
 /// container's hash, as the layer prints it.
@@ -250,20 +252,24 @@ const F_CAMERA: u32 = 1;
 const F_DEPTH_INVERTED: u32 = 2;
 const F_HIT: u32 = 4;
 
-/// The typeless format a G-buffer target of `format` is copied into, and
-/// the one the pass reads the copy through (its bytes as stored): 8-bit
-/// RGBA only.
-pub(crate) fn gbuffer_formats(format: DXGI_FORMAT) -> Option<(DXGI_FORMAT, DXGI_FORMAT)> {
+/// The format a G-buffer target of `format` is read through for its copy,
+/// its bytes as stored (no sRGB decode): 8-bit RGBA only. The view gives the
+/// channels in order, so the copies are RGBA ([`COPY_FORMAT`]) whatever
+/// order the target keeps them in.
+pub(crate) fn gbuffer_view(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     match format {
         DXGI_FORMAT_R8G8B8A8_TYPELESS | DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => {
-            Some((DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM))
+            Some(DXGI_FORMAT_R8G8B8A8_UNORM)
         }
         DXGI_FORMAT_B8G8R8A8_TYPELESS | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => {
-            Some((DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM))
+            Some(DXGI_FORMAT_B8G8R8A8_UNORM)
         }
         _ => None,
     }
 }
+
+/// The G-buffer copies' format, and the one the pass reads them through.
+const COPY_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
 
 /// The state our textures rest in between lists: what NGX reads its inputs
 /// in, and our pass reads the copies in.
@@ -271,12 +277,14 @@ const REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOUR
 /// A copy's identity: width, height, levels, format of the title's target.
 type Key = (u64, u32, u16, i32);
 
-/// One frame's copies of GB0 to GB2, each with the format the pass reads it in.
+/// One frame's copies of GB0 to GB2 ([`COPY_FORMAT`]), for targets of
+/// `keys`, read through views of `sources`' formats, all of size `size`.
 #[derive(Clone)]
 struct CopySet {
     textures: [ID3D12Resource; 3],
     keys: [Key; 3],
-    views: [DXGI_FORMAT; 3],
+    sources: [DXGI_FORMAT; 3],
+    size: [u32; 2],
 }
 
 struct Anchor {
@@ -353,23 +361,32 @@ fn copy_set(device: &ID3D12Device, sources: &[&ID3D12Resource; 3], old: Option<&
     if let Some(old) = old.filter(|o| o.keys == keys) {
         return Some(old.clone());
     }
+    let size = [u32::try_from(descs[0].Width).unwrap_or(0), descs[0].Height];
     let mut textures = Vec::with_capacity(3);
     let mut views = [DXGI_FORMAT_UNKNOWN; 3];
     for (k, desc) in descs.iter().enumerate() {
-        let plain = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1;
-        let Some((typeless, view)) = gbuffer_formats(desc.Format).filter(|_| plain) else {
+        let plain = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            && desc.DepthOrArraySize == 1
+            && desc.SampleDesc.Count == 1
+            && [u32::try_from(desc.Width).unwrap_or(0), desc.Height] == size
+            && size[0] != 0;
+        let Some(view) = gbuffer_view(desc.Format).filter(|_| plain) else {
             give_up(format!(
-                "G-buffer target GB{k} is not a plain 8-bit RGBA texture (format {}, {} slices, {} samples)",
-                desc.Format.0, desc.DepthOrArraySize, desc.SampleDesc.Count
+                "G-buffer target GB{k} is not a plain 8-bit RGBA texture of GB0's size (format {}, {} slices, {} samples, {}x{})",
+                desc.Format.0, desc.DepthOrArraySize, desc.SampleDesc.Count, desc.Width, desc.Height
             ));
             return None;
         };
         let ours = D3D12_RESOURCE_DESC {
-            Format: typeless,
-            Alignment: 0,
-            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
-            Flags: D3D12_RESOURCE_FLAG_NONE,
-            ..*desc
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(size[0]),
+            Height: size[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: COPY_FORMAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
         };
         textures.push(make_texture(device, &ours, "a copy of the G-buffer")?);
         views[k] = view;
@@ -384,7 +401,7 @@ fn copy_set(device: &ID3D12Device, sources: &[&ID3D12Resource; 3], old: Option<&
             "Ray Reconstruction: copies of the G-buffer made (width, height, levels, format of each target)"
         );
     }
-    Some(CopySet { textures, keys, views })
+    Some(CopySet { textures, keys, sources: views, size })
 }
 
 /// The title texture a view of the anchor's table names: a view of a
@@ -406,9 +423,15 @@ const CARD_COPY: &str = "layer: DLSS ray reconstruction's copy of the G-buffer";
 
 /// At the anchor's dispatch (`crate::draw`), ahead of its bind: `views` are
 /// the views its table has at [`ANCHOR_ENTRIES`]. GB0 to GB2 are copied into
-/// the copies, recorded into `list` ahead of the dispatch, and the copy is
-/// stamped with the render frame.
-pub(crate) fn at_anchor(list: &HostList, views: [Option<View>; 3]) {
+/// the copies by `gbcopy.hlsl`, recorded into `list` ahead of the dispatch,
+/// and the copy is stamped with the render frame. The shader reads them
+/// through shader views, as the dispatch does: the title's barrier ahead of
+/// the dispatch puts them in a layout that holds that read and orders their
+/// writes before its compute work, which ours is. (A copy's read would need
+/// a layout the layer knows they are in here, which it may not: lists are
+/// recorded alongside.) The title's next draw or dispatch sets its own
+/// state again (`state`).
+pub(crate) fn at_anchor(list: &HostList, state: &mut crate::draw::State, views: [Option<View>; 3]) {
     if GIVEN_UP.get().is_some() {
         return;
     }
@@ -430,49 +453,60 @@ pub(crate) fn at_anchor(list: &HostList, views: [Option<View>; 3]) {
     let now = crate::dlss::render_frame();
     let mut anchor = held(&ANCHOR_STATE);
     let sources = [&h0.texture, &h1.texture, &h2.texture];
-    {
-        // The copy is ordered after the G-buffer's writes by the title's own
-        // barrier into a shader read layout, which the layer widens to the
-        // copy's read (`crate::barriers`): which layout they are in, once.
-        static SAID: AtomicBool = AtomicBool::new(false);
-        if !SAID.swap(true, Relaxed) {
-            let layouts = [&h0, &h1, &h2].map(|h| list.layout_now(h));
-            tracing::info!(?layouts, "Ray Reconstruction: the G-buffer's layouts at its first copy (1 generic read)");
-        }
-    }
     let Some(copies) = copy_set(&host.device, &sources, anchor.copies.as_ref()) else { return };
+    let Some(pass) = pass(&host.device) else { return };
+    let Some(pipeline) = pass.gbuffer_pipeline(&host.device) else { return };
     anchor.copies = Some(copies.clone());
     crate::cardzones::own(list, CARD_COPY);
-    const COPY_SOURCE: u32 = 0x800;
+    #[cfg(feature = "diagnostics")]
+    list.note_op(|| "Ray Reconstruction G-buffer copies (ours): GB0 to GB2 through shader views".to_owned());
+    // Read as the dispatch reads them.
+    const NON_PIXEL_SHADER_RESOURCE: u32 = 0x40;
     for title in [t0, t1, t2] {
-        crate::list::uses(list, title, COPY_SOURCE);
+        crate::list::uses(list, title, NON_PIXEL_SHADER_RESOURCE);
     }
-    let [c0, c1, c2] = &copies.textures;
-    use crate::host::transition;
-    // SAFETY: an open host list; the title's three textures in the layout
-    // its dispatch reads them in, which a copy may read too
-    // (`crate::barriers`); ours, which every list leaves in [`REST`]; same
-    // sizes and levels, formats of one family.
-    unsafe {
-        list.list.ResourceBarrier(&[
-            transition(c0, REST, D3D12_RESOURCE_STATE_COPY_DEST),
-            transition(c1, REST, D3D12_RESOURCE_STATE_COPY_DEST),
-            transition(c2, REST, D3D12_RESOURCE_STATE_COPY_DEST),
-        ]);
-        for (ours, theirs) in copies.textures.iter().zip(sources) {
-            list.list.CopyResource(ours, theirs);
+    let key = sources
+        .iter()
+        .zip(copies.sources)
+        .map(|(t, f)| (t.as_raw() as usize, f.0))
+        .chain(copies.textures.iter().map(|t| (t.as_raw() as usize, COPY_FORMAT.0)))
+        .collect();
+    let keep = sources.iter().map(|t| (*t).clone()).chain(copies.textures.iter().cloned()).collect();
+    let slot = pass.views_for(&ANCHOR_VIEWS, key, keep, |slot| {
+        for (k, (theirs, ours)) in sources.iter().zip(&copies.textures).enumerate() {
+            let k = k as u32;
+            // SAFETY: live textures; a slot of our heap that no list reads
+            // (`ViewSets`).
+            unsafe {
+                host.device.CreateShaderResourceView(*theirs, Some(&srv_desc(copies.sources[k as usize])), pass.at(slot, k));
+                host.device.CreateUnorderedAccessView(ours, None::<&ID3D12Resource>, Some(&uav_desc(COPY_FORMAT)), pass.at(slot, 5 + k));
+            }
         }
-        list.list.ResourceBarrier(&[
-            transition(c0, D3D12_RESOURCE_STATE_COPY_DEST, REST),
-            transition(c1, D3D12_RESOURCE_STATE_COPY_DEST, REST),
-            transition(c2, D3D12_RESOURCE_STATE_COPY_DEST, REST),
-        ]);
+    });
+    use crate::host::transition;
+    let to_write = |t: &ID3D12Resource| transition(t, REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    let to_rest = |t: &ID3D12Resource| transition(t, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, REST);
+    let l = &list.list;
+    // SAFETY: an open host list; the title's three textures in the layout
+    // its dispatch reads them in through shader views, ours resting in
+    // [`REST`], all of `copies.size`; our heap, root signature and pipeline,
+    // live as long as the process; two of the root signature's constants.
+    unsafe {
+        l.ResourceBarrier(&copies.textures.each_ref().map(to_write));
+        l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
+        l.SetComputeRootSignature(&pass.root);
+        l.SetPipelineState(pipeline);
+        l.SetComputeRoot32BitConstants(0, 2, copies.size.as_ptr().cast(), 0);
+        l.SetComputeRootDescriptorTable(1, pass.table(slot));
+        l.Dispatch(copies.size[0].div_ceil(8), copies.size[1].div_ceil(8), 1);
+        l.ResourceBarrier(&copies.textures.each_ref().map(to_rest));
     }
     for texture in &copies.textures {
         list.keep(texture);
     }
     // The title's host textures outlive a release of theirs until the list has run.
     list.hold(Box::new([h0, h1, h2]));
+    state.after_foreign(list);
     anchor.stamps.anchored(now);
     COPIED.fetch_add(1, Relaxed);
 }
@@ -567,26 +601,32 @@ pub(crate) fn after_hit_writer(list: &HostList, state: &mut crate::draw::State, 
             made
         }
     };
-    let slot = pass.slot();
+    let key = vec![(theirs.texture.as_raw() as usize, format.0), (ours.as_raw() as usize, DXGI_FORMAT_R16_FLOAT.0)];
+    let slot = pass.views_for(&HIT_VIEWS, key, vec![theirs.texture.clone(), ours.clone()], |slot| {
+        // SAFETY: live textures; a slot of our heap that no list reads
+        // (`ViewSets`).
+        unsafe {
+            host.device.CreateUnorderedAccessView(&theirs.texture, None::<&ID3D12Resource>, Some(&uav_desc(format)), pass.at(slot, 5));
+            host.device.CreateUnorderedAccessView(
+                &ours,
+                None::<&ID3D12Resource>,
+                Some(&uav_desc(DXGI_FORMAT_R16_FLOAT)),
+                pass.at(slot, 6),
+            );
+        }
+    });
     crate::cardzones::own(list, CARD_HIT);
     #[cfg(feature = "diagnostics")]
     list.note_op(|| format!("Ray Reconstruction hit distance (ours): {hash}'s, read through an unordered view"));
     use crate::host::transition;
     crate::barriers::unordered_read(list, crate::barriers::UNORDERED_READ_BEFORE);
     let l = &list.list;
-    // SAFETY: an open list; slots of our heap; the title's texture, which
-    // the list holds, in the layout its dispatch wrote it in through an
-    // unordered view, and ours, which the list keeps, resting in [`REST`];
-    // our heap, root signature and pipeline, live as long as the process;
-    // two of the root signature's constants.
+    // SAFETY: an open list; the title's texture, which the list holds, in
+    // the layout its dispatch wrote it in through an unordered view, and
+    // ours, which the list keeps, resting in [`REST`]; our heap, root
+    // signature and pipeline, live as long as the process; two of the root
+    // signature's constants.
     unsafe {
-        host.device.CreateUnorderedAccessView(&theirs.texture, None::<&ID3D12Resource>, Some(&uav_desc(format)), pass.at(slot, 5));
-        host.device.CreateUnorderedAccessView(
-            &ours,
-            None::<&ID3D12Resource>,
-            Some(&uav_desc(DXGI_FORMAT_R16_FLOAT)),
-            pass.at(slot, 6),
-        );
         l.ResourceBarrier(&[transition(&ours, REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
         l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         l.SetComputeRootSignature(&pass.root);
@@ -613,6 +653,18 @@ fn takes_writer(stamps: &Stamps, now: u64, copied: usize, source: usize) -> bool
     !stamps.stamped(now) || copied == source
 }
 
+/// A shader view of a texture's first level in `format`.
+fn srv_desc(format: DXGI_FORMAT) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+    D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: format,
+        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
+        },
+    }
+}
+
 /// A typed unordered access view of a texture's first level in `format`.
 fn uav_desc(format: DXGI_FORMAT) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -622,11 +674,58 @@ fn uav_desc(format: DXGI_FORMAT) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     }
 }
 
-/// Views in our heap, used as a ring of slots: a pass writes nine (five
-/// shader views, four unordered access views), a copy of the hit distance
-/// two of a slot's, which last until its list has run.
+/// Views in our heap, a ring of [`SLOTS`] slots of nine (the root
+/// signature's table: five shader views, four unordered access views). A
+/// site of ours (the G-buffer's copy, the hit distance's, the pass) writes a
+/// slot's views once for the textures and formats they name and uses that
+/// slot again while they are the same ([`ViewSets`]): no slot is written
+/// while a list in the air may read it. Only a new set takes the next slot,
+/// so the ring comes round to one only after [`SLOTS`] new sets (sizes or
+/// textures changed that often), far more frames than are ever in the air.
 const PASS_VIEWS: u32 = 9;
-const VIEWS: u32 = PASS_VIEWS * 64;
+pub(crate) const SLOTS: u32 = 256;
+const VIEWS: u32 = PASS_VIEWS * SLOTS;
+/// Sets a site keeps: two, for a texture and its twin taking turns. Each
+/// holds its textures, so after a size change the old set's stay in video
+/// memory until a newer set pushes it out.
+pub(crate) const KEPT_SETS: usize = 2;
+
+/// A site's sets of views ([`VIEWS`]): what each names (texture, format),
+/// the ring's count when its slot was taken, and its textures, held so
+/// that none is released and another made at its address while it is kept.
+#[derive(Default)]
+pub(crate) struct ViewSets {
+    sets: Vec<ViewSet>,
+}
+
+struct ViewSet {
+    key: Vec<(usize, i32)>,
+    taken: u32,
+    _held: Vec<ID3D12Resource>,
+}
+
+impl ViewSets {
+    /// The ring slot of the kept set naming `key`, unless the ring (its
+    /// count `taken_now`) has come round to that slot since.
+    pub(crate) fn find(&self, key: &[(usize, i32)], taken_now: u32) -> Option<u32> {
+        self.sets.iter().find(|s| s.key == key && taken_now.wrapping_sub(s.taken) < SLOTS).map(|s| s.taken % SLOTS)
+    }
+
+    /// Keeps a set written into the slot the ring's count `taken` gave, with
+    /// its textures; the oldest past [`KEPT_SETS`] goes.
+    pub(crate) fn keep(&mut self, key: Vec<(usize, i32)>, taken: u32, held: Vec<ID3D12Resource>) {
+        self.sets.retain(|s| s.key != key);
+        self.sets.push(ViewSet { key, taken, _held: held });
+        if self.sets.len() > KEPT_SETS {
+            self.sets.remove(0);
+        }
+    }
+}
+
+/// The sites' sets: the G-buffer's copy, the hit distance's, the pass.
+static ANCHOR_VIEWS: Mutex<ViewSets> = Mutex::new(ViewSets { sets: Vec::new() });
+static HIT_VIEWS: Mutex<ViewSets> = Mutex::new(ViewSets { sets: Vec::new() });
+static PASS_SETS: Mutex<ViewSets> = Mutex::new(ViewSets { sets: Vec::new() });
 
 /// The guide textures at a render size, and their formats.
 struct Outputs {
@@ -647,6 +746,7 @@ struct Pass {
     root: ID3D12RootSignature,
     pipeline: OnceLock<Option<ID3D12PipelineState>>,
     hit_pipeline: OnceLock<Option<ID3D12PipelineState>>,
+    gbuffer_pipeline: OnceLock<Option<ID3D12PipelineState>>,
     outputs: Mutex<Option<Outputs>>,
 }
 
@@ -725,6 +825,7 @@ impl Pass {
                 root,
                 pipeline: OnceLock::new(),
                 hit_pipeline: OnceLock::new(),
+                gbuffer_pipeline: OnceLock::new(),
                 outputs: Mutex::new(None),
             })
         }
@@ -750,6 +851,16 @@ impl Pass {
             .as_ref()
     }
 
+    /// The G-buffer's copy's pipeline: None if it could not be made (the
+    /// guides are given up).
+    fn gbuffer_pipeline(&self, device: &ID3D12Device) -> Option<&ID3D12PipelineState> {
+        self.gbuffer_pipeline
+            .get_or_init(|| {
+                self.compiled(device, GBUFFER_SHADER).map_err(|e| give_up(format!("the G-buffer copy's pipeline ({e})"))).ok()
+            })
+            .as_ref()
+    }
+
     /// A compute pipeline of `source`'s `main` on the root signature.
     fn compiled(&self, device: &ID3D12Device, source: &str) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
@@ -765,9 +876,26 @@ impl Pass {
         }
     }
 
-    /// The next slot of the ring ([`VIEWS`]): its first view's index.
-    fn slot(&self) -> u32 {
-        self.next.fetch_add(1, Relaxed) % (VIEWS / PASS_VIEWS) * PASS_VIEWS
+    /// The first view's index of the slot holding the views of `key` for a
+    /// site (`sets`): a kept set's, or the ring's next slot with the views
+    /// written by `write` (given that index) and kept with `keep`, the
+    /// textures they name.
+    fn views_for(
+        &self,
+        sets: &Mutex<ViewSets>,
+        key: Vec<(usize, i32)>,
+        keep: Vec<ID3D12Resource>,
+        write: impl FnOnce(u32),
+    ) -> u32 {
+        let mut sets = held(sets);
+        if let Some(slot) = sets.find(&key, self.next.load(Relaxed)) {
+            return slot * PASS_VIEWS;
+        }
+        let taken = self.next.fetch_add(1, Relaxed);
+        let slot = taken % SLOTS * PASS_VIEWS;
+        write(slot);
+        sets.keep(key, taken, keep);
+        slot
     }
 
     /// The view `at` of slot `slot`, to write.
@@ -890,18 +1018,38 @@ pub(crate) fn record(
     if hit.is_some() {
         constants.flags |= F_HIT;
     }
-    let slot = pass.slot();
-    let cpu = |at: u32| pass.at(slot, at);
-    let srv = |format: DXGI_FORMAT| D3D12_SHADER_RESOURCE_VIEW_DESC {
-        Format: format,
-        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-            Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
-        },
-    };
     // SAFETY: a live resource.
     let depth_format = crate::mvfg::read_format(unsafe { depth.GetDesc() }.Format);
+    // (A float format: checked at the copy.)
+    let hit_format = hit.as_ref().map_or(DXGI_FORMAT_R32G32B32A32_FLOAT, |t| {
+        // SAFETY: a live resource.
+        hit_view_format(unsafe { t.GetDesc() }.Format).unwrap_or(DXGI_FORMAT_R16G16B16A16_FLOAT)
+    });
+    let raw = |t: &ID3D12Resource| t.as_raw() as usize;
+    let mut key: Vec<(usize, i32)> = copies.textures.iter().map(|t| (raw(t), COPY_FORMAT.0)).collect();
+    key.push((raw(depth), depth_format.0));
+    key.push((hit.as_ref().map_or(0, raw), hit_format.0));
+    key.extend(outputs.iter().zip(formats).map(|(t, f)| (raw(t), f.0)));
+    let keep = copies.textures.iter().chain(Some(depth)).chain(&hit).chain(&outputs).cloned().collect();
+    let slot = pass.views_for(&PASS_SETS, key, keep, |slot| {
+        let cpu = |at: u32| pass.at(slot, at);
+        // SAFETY: live textures; slots of our heap that no list reads
+        // (`ViewSets`).
+        unsafe {
+            for (k, texture) in copies.textures.iter().enumerate() {
+                host.device.CreateShaderResourceView(texture, Some(&srv_desc(COPY_FORMAT)), cpu(k as u32));
+            }
+            host.device.CreateShaderResourceView(depth, Some(&srv_desc(depth_format)), cpu(3));
+            match &hit {
+                Some(texture) => host.device.CreateShaderResourceView(texture, Some(&srv_desc(hit_format)), cpu(4)),
+                // A null view: the shader reads none (`F_HIT`).
+                None => host.device.CreateShaderResourceView(None, Some(&srv_desc(hit_format)), cpu(4)),
+            }
+            for (k, (texture, format)) in outputs.iter().zip(formats).enumerate() {
+                host.device.CreateUnorderedAccessView(texture, None::<&ID3D12Resource>, Some(&uav_desc(format)), cpu(5 + k as u32));
+            }
+        }
+    });
     use crate::host::transition;
     let to_write = |t: &ID3D12Resource| transition(t, REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     let to_rest = |t: &ID3D12Resource| transition(t, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, REST);
@@ -909,27 +1057,10 @@ pub(crate) fn record(
     #[cfg(feature = "diagnostics")]
     list.note_op(|| "Ray Reconstruction guide buffers (ours): from the G-buffer's copies and the depth".to_owned());
     let l = &list.list;
-    // SAFETY: an open list; slots of our heap; our textures, which the list
-    // keeps, and the dispatch's depth, live; our heap, root signature and
-    // pipeline, live as long as the process; constants of the root
-    // signature's count.
+    // SAFETY: an open list; our textures, which the list keeps, and the
+    // dispatch's depth, live; our heap, root signature and pipeline, live as
+    // long as the process; constants of the root signature's count.
     unsafe {
-        for (k, (texture, format)) in copies.textures.iter().zip(copies.views).enumerate() {
-            host.device.CreateShaderResourceView(texture, Some(&srv(format)), cpu(k as u32));
-        }
-        host.device.CreateShaderResourceView(depth, Some(&srv(depth_format)), cpu(3));
-        match &hit {
-            Some(texture) => {
-                // (A float format: checked at the copy.)
-                let format = hit_view_format(texture.GetDesc().Format).unwrap_or(DXGI_FORMAT_R16G16B16A16_FLOAT);
-                host.device.CreateShaderResourceView(texture, Some(&srv(format)), cpu(4));
-            }
-            // A null view: the shader reads none (`F_HIT`).
-            None => host.device.CreateShaderResourceView(None, Some(&srv(DXGI_FORMAT_R32G32B32A32_FLOAT)), cpu(4)),
-        }
-        for (k, (texture, format)) in outputs.iter().zip(formats).enumerate() {
-            host.device.CreateUnorderedAccessView(texture, None::<&ID3D12Resource>, Some(&uav_desc(format)), cpu(5 + k as u32));
-        }
         l.ResourceBarrier(&outputs.each_ref().map(to_write));
         l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         l.SetComputeRootSignature(&pass.root);
@@ -955,7 +1086,7 @@ pub(crate) fn record(
 #[cfg(test)]
 mod tests {
     use super::{
-        Constants, Stamps, Take, anchor_entries, gbuffer_formats, hit_region, hit_texture_fits, hit_view_format, hit_writer,
+        Constants, Stamps, Take, anchor_entries, gbuffer_view, hit_region, hit_texture_fits, hit_view_format, hit_writer,
         takes_writer,
     };
 
@@ -1171,15 +1302,60 @@ mod tests {
 
     #[test]
     fn only_eight_bit_rgba_g_buffer_targets_are_read() {
+        // Read as stored (no sRGB decode): its bytes are copied as they are.
         use windows::Win32::Graphics::Dxgi::Common::*;
         for f in [DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB] {
-            assert_eq!(gbuffer_formats(f), Some((DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM)));
+            assert_eq!(gbuffer_view(f), Some(DXGI_FORMAT_R8G8B8A8_UNORM));
         }
         for f in [DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB] {
-            assert_eq!(gbuffer_formats(f), Some((DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM)));
+            assert_eq!(gbuffer_view(f), Some(DXGI_FORMAT_B8G8R8A8_UNORM));
         }
         for f in [DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UINT] {
-            assert_eq!(gbuffer_formats(f), None, "{f:?}");
+            assert_eq!(gbuffer_view(f), None, "{f:?}");
         }
+    }
+
+    /// As the pass: the G-buffer's copy.
+    #[cfg(windows)]
+    #[test]
+    fn the_g_buffer_copy_shader_compiles() {
+        use windows::core::s;
+        let code = crate::host::compile(super::GBUFFER_SHADER, s!("main"), s!("cs_5_1"));
+        assert!(code.as_ref().is_ok_and(|c| !c.is_empty()), "{:?}", code.err());
+    }
+
+    #[test]
+    fn a_set_of_views_is_written_once_and_its_slot_used_while_it_is_kept() {
+        use super::{SLOTS, ViewSets};
+        let a = vec![(0x10, 28), (0x20, 28)];
+        let b = vec![(0x30, 10)];
+        let mut sets = ViewSets::default();
+        // None kept: written (the ring's 5th slot taken).
+        assert_eq!(sets.find(&a, 5), None);
+        sets.keep(a.clone(), 5, Vec::new());
+        // The same textures and formats: its slot, nothing written.
+        assert_eq!(sets.find(&a, 6), Some(5 % SLOTS));
+        // Another format of one of them, or other textures: written.
+        assert_eq!(sets.find(&[(0x10, 27), (0x20, 28)], 6), None);
+        assert_eq!(sets.find(&b, 6), None);
+        // Two sets taking turns (a texture and its twin): both kept.
+        sets.keep(b.clone(), 6, Vec::new());
+        assert_eq!(sets.find(&a, 7), Some(5));
+        assert_eq!(sets.find(&b, 7), Some(6));
+        // Once the ring has come round to its slot, it is not used again.
+        assert_eq!(sets.find(&a, 5 + SLOTS), None);
+        assert_eq!(sets.find(&b, 5 + SLOTS), Some(6));
+    }
+
+    #[test]
+    fn only_the_last_few_sets_are_kept() {
+        use super::{KEPT_SETS, ViewSets};
+        let mut sets = ViewSets::default();
+        for k in 0..=KEPT_SETS {
+            sets.keep(vec![(k, 0)], k as u32, Vec::new());
+        }
+        // The oldest is let go (its textures with it).
+        assert_eq!(sets.find(&[(0, 0)], KEPT_SETS as u32 + 1), None);
+        assert_eq!(sets.find(&[(KEPT_SETS, 0)], KEPT_SETS as u32 + 1), Some(KEPT_SETS as u32));
     }
 }

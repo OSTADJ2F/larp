@@ -1919,7 +1919,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         frame_ms,
     );
     // Ray Reconstruction's input hooks run while it is to be evaluated.
-    let armed = crate::dlssrr::arm(ctx.fsr.is_none(), render, upscale);
+    let armed = crate::dlssrr::arm(ctx.fsr.is_none(), ctx.rr.refuses(render, upscale), render, upscale);
     if let Some(fsr) = &ctx.fsr {
         return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
     }
