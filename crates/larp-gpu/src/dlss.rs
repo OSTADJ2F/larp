@@ -1153,6 +1153,17 @@ pub fn prepare() -> Result<String, String> {
     let available = map.get_i32(c"SuperSampling.Available");
     let old_driver = map.get_i32(c"SuperSampling.NeedsUpdatedDriver");
     let init_result = map.get_i32(c"SuperSampling.FeatureInitResult");
+    // Ray Reconstruction's own keys (`nvsdk_ngx_defs_dlssd.h`): its state
+    // never makes this fail.
+    let ray_reconstruction = crate::dlssrr::availability_of(
+        map.get_i32(c"SuperSamplingDenoising.Available"),
+        map.get_i32(c"SuperSamplingDenoising.NeedsUpdatedDriver"),
+        map.get_i32(c"SuperSamplingDenoising.FeatureInitResult"),
+        (
+            map.get_u32(c"SuperSamplingDenoising.MinDriverVersionMajor"),
+            map.get_u32(c"SuperSamplingDenoising.MinDriverVersionMinor"),
+        ),
+    );
     // SAFETY: a map from `get_capability`, which the caller destroys.
     unsafe { destroy(caps) };
     if old_driver.is_some_and(|v| v != 0) {
@@ -1170,6 +1181,11 @@ pub fn prepare() -> Result<String, String> {
         return Err(why);
     }
     let negate_jitter = parse_negate_jitter(std::env::var("LARP_DLSS_JITTER").ok().as_deref());
+    let rr_said = match &ray_reconstruction {
+        Ok(()) => "Ray Reconstruction available".to_owned(),
+        Err(why) => why.clone(),
+    };
+    crate::dlssrr::set_available(ray_reconstruction);
     let _ = NGX.set(Ngx {
         capability: get_capability,
         allocate,
@@ -1181,7 +1197,7 @@ pub fn prepare() -> Result<String, String> {
         negate_jitter,
     });
     Ok(format!(
-        "NGX core {core}, model folder {}, preset {}, feature init result {}, parameter maps with {}{}",
+        "NGX core {core}, model folder {}, preset {}, feature init result {}, parameter maps with {}{}; {rr_said}",
         model.as_deref().unwrap_or("none (the program's own)"),
         preset_name(preset()),
         init_result_text(init_result),
