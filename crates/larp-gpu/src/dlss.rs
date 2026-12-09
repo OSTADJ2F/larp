@@ -709,6 +709,7 @@ pub(crate) struct Layout {
     get_u32: usize,
     get_i32: usize,
     get_f32: usize,
+    get_pointer: usize,
     name: &'static str,
 }
 
@@ -722,6 +723,7 @@ const LAYOUTS: [Layout; 2] = [
         get_u32: 12,
         get_i32: 11,
         get_f32: 14,
+        get_pointer: 8,
         name: "overloads in reverse order",
     },
     Layout {
@@ -733,6 +735,7 @@ const LAYOUTS: [Layout; 2] = [
         get_u32: 11,
         get_i32: 12,
         get_f32: 9,
+        get_pointer: 15,
         name: "overloads in declared order",
     },
 ];
@@ -811,6 +814,22 @@ impl Map {
 
     pub(crate) fn get_u32(&self, name: &std::ffi::CStr) -> Option<u32> {
         self.get(self.layout.get_u32, name).map(|v| v as u32)
+    }
+
+    /// The `Get` overload for a pointer (`void**`). Not part of [`probe`]'s
+    /// test: whoever trusts it checks it first ([`Map::reads_back_pointers`]).
+    pub(crate) fn get_pointer(&self, name: &std::ffi::CStr) -> Option<*mut c_void> {
+        self.get(self.layout.get_pointer, name).map(|v| v as usize as *mut c_void)
+    }
+
+    /// Whether a pointer set on this map reads back by [`Map::get_pointer`]
+    /// (the overloads' places are found by [`probe`] for integers and
+    /// floats only). Leaves a key of ours on the map.
+    pub(crate) fn reads_back_pointers(&self) -> bool {
+        static MARK: u8 = 0;
+        let mark = (&raw const MARK).cast::<c_void>();
+        self.set_pointer(c"larp.probe.pointer", mark);
+        self.get_pointer(c"larp.probe.pointer") == Some(mark.cast_mut())
     }
 }
 
@@ -1256,14 +1275,14 @@ struct Feature {
 /// Only the dispatch following a successful evaluation can reproject from
 /// this feature's history. The title's motion vectors span one frame.
 #[derive(Default)]
-struct History {
+pub(crate) struct History {
     /// Context dispatches start at one. Zero means the feature has no history.
     next_dispatch: AtomicU64,
 }
 
 impl History {
     /// Called under the NGX lock, together with the evaluation.
-    fn needs_reset(&self, dispatch: u64, title_reset: bool) -> bool {
+    pub(crate) fn needs_reset(&self, dispatch: u64, title_reset: bool) -> bool {
         title_reset || self.next_dispatch.load(Relaxed) != dispatch
     }
 
@@ -1274,7 +1293,7 @@ impl History {
         next != 0 && next != dispatch
     }
 
-    fn evaluated(&self, dispatch: u64, result: u32) {
+    pub(crate) fn evaluated(&self, dispatch: u64, result: u32) {
         self.next_dispatch.store(if succeeded(result) { dispatch.wrapping_add(1) } else { 0 }, Relaxed);
     }
 }
@@ -1310,6 +1329,9 @@ struct Context {
     refused: Mutex<Option<([u32; 2], [u32; 2], bool, u32)>>,
     /// Made for FSR: the runtime's side ([`crate::fsr`]); none, for DLSS.
     fsr: Option<crate::fsr::Context>,
+    /// Ray Reconstruction's feature, alive only while it is evaluated in
+    /// place of `feature` ([`crate::dlssrr`]).
+    rr: crate::dlssrr::Slot,
 }
 
 /// Since the start: features made and released, the detour's answers that
@@ -1439,6 +1461,7 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         dispatches: AtomicU64::new(0),
         refused: Mutex::new(None),
         fsr,
+        rr: crate::dlssrr::Slot::default(),
     };
     tracing::info!(
         upscaler = name(upscaler),
@@ -1881,96 +1904,137 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         if exposure.is_none() {
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
-        let raw = list.list.as_raw();
-        let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
-        // The feature for these sizes, made on this list if it is not yet.
-        // NGX's creation records into the list (`make_feature`), failed or
-        // not: the list's state is NGX's from then on.
-        let mut made_here = false;
-        let (feature, old) = {
-            let mut slot = ctx.feature.lock().unwrap_or_else(|e| e.into_inner());
-            // With no exposure texture the feature finds the exposure.
-            let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none();
-            // A preset asked since the feature was made makes it again.
-            let preset = preset();
-            let fits = slot.as_ref().is_some_and(|f| {
-                f.output == upscale
-                    && render[0] <= f.render[0]
-                    && render[1] <= f.render[1]
-                    && (f.auto_exposure || !auto_exposure)
-                    && f.preset == preset
-            });
-            let asked = (wanted_render, upscale, auto_exposure, preset);
-            let mut refused = ctx.refused.lock().unwrap_or_else(|e| e.into_inner());
-            if fits {
-                (slot.clone(), None)
-            } else if *refused == Some(asked) {
-                (None, slot.take())
-            } else {
-                made_here = true;
-                crate::cardzones::own(list, CARD_UPSCALING);
-                let made = {
-                    let _held = lock();
-                    make_feature(ngx, ctx, raw, wanted_render, upscale, auto_exposure, preset)
+        let ratio = render[0] as f32 / upscale[0].max(1) as f32;
+        let rr = if crate::dlssrr::wanted_for(ratio) {
+            crate::dlssrr::evaluate(
+                ngx,
+                &ctx.rr,
+                list,
+                state,
+                &crate::dlssrr::Inputs {
+                    ffx_flags: ctx.flags,
+                    color,
+                    depth,
+                    vectors,
+                    output: out,
+                    jitter,
+                    vectors_scale: scale,
+                    render,
+                    upscale,
+                    frame_ms,
+                    reset,
+                    dispatch,
+                    planes: [read(desc, 0x19C), read(desc, 0x1A0)],
+                    fov: read(desc, 0x1A4),
+                },
+            )
+        } else {
+            None
+        };
+        // One feature alive (Ray Reconstruction's takes about 270 MB at
+        // 1440p): Super Resolution's goes while Ray Reconstruction is
+        // evaluated, and the other way round.
+        let (result, reset) = match rr {
+            Some(evaluated) => {
+                let old = ctx.feature.lock().unwrap_or_else(|e| e.into_inner()).take();
+                drop(old);
+                evaluated
+            }
+            None => {
+                ctx.rr.release();
+                let raw = list.list.as_raw();
+                let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
+                // The feature for these sizes, made on this list if it is not yet.
+                // NGX's creation records into the list (`make_feature`), failed or
+                // not: the list's state is NGX's from then on.
+                let mut made_here = false;
+                let (feature, old) = {
+                    let mut slot = ctx.feature.lock().unwrap_or_else(|e| e.into_inner());
+                    // With no exposure texture the feature finds the exposure.
+                    let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none();
+                    // A preset asked since the feature was made makes it again.
+                    let preset = preset();
+                    let fits = slot.as_ref().is_some_and(|f| {
+                        f.output == upscale
+                            && render[0] <= f.render[0]
+                            && render[1] <= f.render[1]
+                            && (f.auto_exposure || !auto_exposure)
+                            && f.preset == preset
+                    });
+                    let asked = (wanted_render, upscale, auto_exposure, preset);
+                    let mut refused = ctx.refused.lock().unwrap_or_else(|e| e.into_inner());
+                    if fits {
+                        (slot.clone(), None)
+                    } else if *refused == Some(asked) {
+                        (None, slot.take())
+                    } else {
+                        made_here = true;
+                        crate::cardzones::own(list, CARD_UPSCALING);
+                        let made = {
+                            let _held = lock();
+                            make_feature(ngx, ctx, raw, wanted_render, upscale, auto_exposure, preset)
+                        };
+                        *refused = made.is_none().then_some(asked);
+                        let feature = made.map(Arc::new);
+                        let old = std::mem::replace(&mut *slot, feature.clone());
+                        (feature, old)
+                    }
                 };
-                *refused = made.is_none().then_some(asked);
-                let feature = made.map(Arc::new);
-                let old = std::mem::replace(&mut *slot, feature.clone());
-                (feature, old)
-            }
-        };
-        // The context's share of a feature replaced goes outside the lock.
-        drop(old);
-        let Some(feature) = feature else {
-            if made_here {
-                // A failed creation may have set heaps, a root signature or
-                // a pipeline of NGX's: the title's next draw sets its own.
+                // The context's share of a feature replaced goes outside the lock.
+                drop(old);
+                let Some(feature) = feature else {
+                    if made_here {
+                        // A failed creation may have set heaps, a root signature or
+                        // a pipeline of NGX's: the title's next draw sets its own.
+                        state.after_foreign(list);
+                        crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
+                    }
+                    return;
+                };
+                crate::cardzones::own(list, "layer: upscaler (DLSS)");
+                let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
+                crate::cardzones::own(list, CARD_UPSCALING);
+                let (result, reset) = {
+                    let _held = lock();
+                    if feature.history.skipped(dispatch) && !reset {
+                        // Said for the first few: a release build counts resets nowhere else.
+                        static SAID: AtomicU64 = AtomicU64::new(0);
+                        if SAID.fetch_add(1, Relaxed) < 3 {
+                            tracing::info!(
+                                dispatch,
+                                "DLSS: history restarted, the upscaler did not get the dispatch before this one (said 3 times at most)"
+                            );
+                        }
+                    }
+                    let reset = feature.history.needs_reset(dispatch, reset);
+                    map.set_resource(c"Color", color);
+                    map.set_resource(c"Output", out);
+                    map.set_resource(c"Depth", depth);
+                    map.set_resource(c"MotionVectors", vectors);
+                    map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
+                    map.set_f32(c"Jitter.Offset.X", jitter[0]);
+                    map.set_f32(c"Jitter.Offset.Y", jitter[1]);
+                    map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
+                    map.set_f32(c"MV.Scale.Y", if scale[1] == 0.0 { 1.0 } else { scale[1] });
+                    map.set_i32(c"Reset", i32::from(reset));
+                    map.set_f32(c"Sharpness", 0.0);
+                    map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
+                    map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
+                    map.set_f32(c"DLSS.Pre.Exposure", if pre_exposure == 0.0 { 1.0 } else { pre_exposure });
+                    map.set_f32(c"DLSS.Exposure.Scale", 1.0);
+                    map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
+                    // SAFETY: an open host list, a live feature and its map.
+                    let result = unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) };
+                    feature.history.evaluated(dispatch, result);
+                    (result, reset)
+                };
+                // NGX left the list in a state of its own.
                 state.after_foreign(list);
-                crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
+                // The list's run needs the feature: released only after it.
+                list.hold(Box::new(feature));
+                (result, reset)
             }
-            return;
         };
-        crate::cardzones::own(list, "layer: upscaler (DLSS)");
-        let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
-        crate::cardzones::own(list, CARD_UPSCALING);
-        let (result, reset) = {
-            let _held = lock();
-            if feature.history.skipped(dispatch) && !reset {
-                // Said for the first few: a release build counts resets nowhere else.
-                static SAID: AtomicU64 = AtomicU64::new(0);
-                if SAID.fetch_add(1, Relaxed) < 3 {
-                    tracing::info!(
-                        dispatch,
-                        "DLSS: history restarted, the upscaler did not get the dispatch before this one (said 3 times at most)"
-                    );
-                }
-            }
-            let reset = feature.history.needs_reset(dispatch, reset);
-            map.set_resource(c"Color", color);
-            map.set_resource(c"Output", out);
-            map.set_resource(c"Depth", depth);
-            map.set_resource(c"MotionVectors", vectors);
-            map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
-            map.set_f32(c"Jitter.Offset.X", jitter[0]);
-            map.set_f32(c"Jitter.Offset.Y", jitter[1]);
-            map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
-            map.set_f32(c"MV.Scale.Y", if scale[1] == 0.0 { 1.0 } else { scale[1] });
-            map.set_i32(c"Reset", i32::from(reset));
-            map.set_f32(c"Sharpness", 0.0);
-            map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
-            map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
-            map.set_f32(c"DLSS.Pre.Exposure", if pre_exposure == 0.0 { 1.0 } else { pre_exposure });
-            map.set_f32(c"DLSS.Exposure.Scale", 1.0);
-            map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
-            // SAFETY: an open host list, a live feature and its map.
-            let result = unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) };
-            feature.history.evaluated(dispatch, result);
-            (result, reset)
-        };
-        // NGX left the list in a state of its own.
-        state.after_foreign(list);
-        // The list's run needs the feature: released only after it.
-        list.hold(Box::new(feature));
         if succeeded(result) {
             EVALUATED.fetch_add(1, Relaxed);
             RESETS.fetch_add(u64::from(reset), Relaxed);
