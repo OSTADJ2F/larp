@@ -109,9 +109,16 @@
 //   the uniform 0x80 is not read;
 // - the meaning of record bit 13, which the code before a continuation site tests, and what the code
 //   after a far site reads past the record R[contribution + geometry] (the readers' [I]).
+//
+// Sun shadow tuning (`sun_shadow_tuning.hlsli`; each place calls `larp_sun_gate` or `larp_sun_cap`):
+// the console's history-drop threshold for a moving caster, max(0.05, ...), goes through larp_sun_gate,
+// which scales it and notes a caster past the console's own; the console's history cap (4.0, or 2.0 at
+// one ray in eight) goes through larp_sun_cap, longer for a still caster, shorter for a kept moving one.
+//
 // The rest is the translation as it came: every name is a number of the decompile.
 
 #include "view_heap_layout.hlsli"
+#include "sun_shadow_tuning.hlsli"
 
 static uint _354;
 static bool _180960;
@@ -10281,7 +10288,7 @@ void comp_main()
                                 precise float _28222 = _28221 * _28220;
                                 uint _28223 = asuint(_28222);
                                 uint _28266;
-                                if (!(asfloat(_28183) > ((((1028443341u | _28223) & 2147483647u) == 0u) ? asfloat(1028443341u & _28223) : max(0.0500000007450580596923828125f, _28222))))
+                                if (!(asfloat(_28183) > ((((1028443341u | _28223) & 2147483647u) == 0u) ? asfloat(1028443341u & _28223) : larp_sun_gate(asfloat(_28183), max(0.0500000007450580596923828125f, _28222)))))
                                 {
                                     uint _28240 = asuint(asfloat(table_lists.Load<uint>((_337 >> 2u) * 4 + 0)));
                                     bool _28242 = (_28240 >> 31u) != 0u;
@@ -15951,7 +15958,7 @@ void comp_main()
                                             float _55268 = asfloat(_55259);
                                             precise float _55269 = _28220 * _55268;
                                             uint _55275 = _55267 ? asuint(((_28220 == 0.0f) || (_55268 == 0.0f)) ? 0.0f : _55269) : _55258;
-                                            _188110 = _55267 ? uint(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_28274 ? false : (uint(countbits(WaveActiveBallot(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_28274 ? false : (asfloat(_55261) > asfloat(_55267 ? asuint((((1028443341u | _55275) & 2147483647u) == 0u) ? asfloat(1028443341u & _55275) : max(0.0500000007450580596923828125f, asfloat(_55275))) : _28298))))))).x) != 0u) != 0u)))))) : _28298;
+                                            _188110 = _55267 ? uint(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_28274 ? false : (uint(countbits(WaveActiveBallot(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_28274 ? false : (asfloat(_55261) > asfloat(_55267 ? asuint((((1028443341u | _55275) & 2147483647u) == 0u) ? asfloat(1028443341u & _55275) : larp_sun_gate(asfloat(_55261), max(0.0500000007450580596923828125f, asfloat(_55275)))) : _28298))))))).x) != 0u) != 0u)))))) : _28298;
                                             _188112 = _55260;
                                             _188114 = _55262;
                                             _188116 = _55263;
@@ -16113,7 +16120,7 @@ void comp_main()
                                         _55568 = 0u;
                                     }
                                     uint _55572 = min((((_108 + 192u) >> 5u) << 2u), 2147483584u);
-                                    uint _55578 = (_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_671 || _28191))))) ? 1065353216u : 1082130432u;
+                                    uint _55578 = (_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_671 || _28191))))) ? 1065353216u : larp_sun_cap(1082130432u);
                                     uint _56255;
                                     uint _56256;
                                     uint _56257;
@@ -22421,7 +22428,7 @@ void comp_main()
                                 precise float _84961 = _84960 * _84959;
                                 uint _84962 = asuint(_84961);
                                 uint _85003;
-                                if (!(asfloat(_84924) > ((((1028443341u | _84962) & 2147483647u) == 0u) ? asfloat(1028443341u & _84962) : max(0.0500000007450580596923828125f, _84961))))
+                                if (!(asfloat(_84924) > ((((1028443341u | _84962) & 2147483647u) == 0u) ? asfloat(1028443341u & _84962) : larp_sun_gate(asfloat(_84924), max(0.0500000007450580596923828125f, _84961)))))
                                 {
                                     uint _84977 = asuint(asfloat(table_lists.Load<uint>((_337 >> 2u) * 4 + 0)));
                                     bool _84979 = (_84977 >> 31u) != 0u;
@@ -27878,7 +27885,7 @@ void comp_main()
                                             float _111832 = asfloat(_111826);
                                             precise float _111833 = _84959 * _111832;
                                             uint _111839 = _111831 ? asuint(((_84959 == 0.0f) || (_111832 == 0.0f)) ? 0.0f : _111833) : _111825;
-                                            _185292 = _111831 ? uint(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_85011 ? false : (uint(countbits(WaveActiveBallot(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_85011 ? false : (asfloat(_111828) > asfloat(_111831 ? asuint((((1028443341u | _111839) & 2147483647u) == 0u) ? asfloat(1028443341u & _111839) : max(0.0500000007450580596923828125f, asfloat(_111839))) : _85033))))))).x) != 0u) != 0u)))))) : _85033;
+                                            _185292 = _111831 ? uint(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_85011 ? false : (uint(countbits(WaveActiveBallot(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_85011 ? false : (asfloat(_111828) > asfloat(_111831 ? asuint((((1028443341u | _111839) & 2147483647u) == 0u) ? asfloat(1028443341u & _111839) : larp_sun_gate(asfloat(_111828), max(0.0500000007450580596923828125f, asfloat(_111839)))) : _85033))))))).x) != 0u) != 0u)))))) : _85033;
                                             _185294 = _111827;
                                             _185296 = _111829;
                                             _185298 = _111830;
@@ -28018,7 +28025,7 @@ void comp_main()
                                         _112122 = 0u;
                                     }
                                     uint _112126 = min((((_108 + 192u) >> 5u) << 2u), 2147483584u);
-                                    uint _112132 = (_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_57654 || _84930))))) ? 1065353216u : 1082130432u;
+                                    uint _112132 = (_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_57654 || _84930))))) ? 1065353216u : larp_sun_cap(1082130432u);
                                     uint _112802;
                                     uint _112803;
                                     uint _112804;
@@ -34142,7 +34149,7 @@ void comp_main()
                             precise float _141390 = _141389 * _141388;
                             uint _141391 = asuint(_141390);
                             uint _141432;
-                            if (!(asfloat(_141355) > ((((1028443341u | _141391) & 2147483647u) == 0u) ? asfloat(1028443341u & _141391) : max(0.0500000007450580596923828125f, _141390))))
+                            if (!(asfloat(_141355) > ((((1028443341u | _141391) & 2147483647u) == 0u) ? asfloat(1028443341u & _141391) : larp_sun_gate(asfloat(_141355), max(0.0500000007450580596923828125f, _141390)))))
                             {
                                 uint _141406 = asuint(asfloat(table_lists.Load<uint>((_337 >> 2u) * 4 + 0)));
                                 bool _141408 = (_141406 >> 31u) != 0u;
@@ -39419,7 +39426,7 @@ void comp_main()
                                         float _167834 = asfloat(_167830);
                                         precise float _167835 = _141388 * _167834;
                                         uint _167841 = _167833 ? asuint(((_141388 == 0.0f) || (_167834 == 0.0f)) ? 0.0f : _167835) : _167829;
-                                        _182666 = _167833 ? uint(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_141440 ? false : (uint(countbits(WaveActiveBallot(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_141440 ? false : (asfloat(_167832) > asfloat(_167833 ? asuint((((1028443341u | _167841) & 2147483647u) == 0u) ? asfloat(1028443341u & _167841) : max(0.0500000007450580596923828125f, asfloat(_167841))) : _167829))))))).x) != 0u) != 0u)))))) : _141462;
+                                        _182666 = _167833 ? uint(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_141440 ? false : (uint(countbits(WaveActiveBallot(_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_141440 ? false : (asfloat(_167832) > asfloat(_167833 ? asuint((((1028443341u | _167841) & 2147483647u) == 0u) ? asfloat(1028443341u & _167841) : larp_sun_gate(asfloat(_167832), max(0.0500000007450580596923828125f, asfloat(_167841)))) : _167829))))))).x) != 0u) != 0u)))))) : _141462;
                                         _182668 = _167831;
                                         _191373 = true;
                                     }
@@ -39542,7 +39549,7 @@ void comp_main()
                                     _168122 = 0u;
                                 }
                                 uint _168126 = min((((_108 + 192u) >> 5u) << 2u), 2147483584u);
-                                uint _168132 = (_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_114141 || _141359))))) ? 1065353216u : 1082130432u;
+                                uint _168132 = (_400 ? false : (_402 ? false : (_404 ? false : (_405 ? false : (_114141 || _141359))))) ? 1065353216u : larp_sun_cap(1082130432u);
                                 uint _168801;
                                 uint _168802;
                                 if (_168023)

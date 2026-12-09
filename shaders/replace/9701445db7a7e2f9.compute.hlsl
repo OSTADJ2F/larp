@@ -75,9 +75,16 @@
 //   the uniform 0x80 is not read;
 // - the meaning of record bit 13, which the code before a continuation site tests, and what the code
 //   after a far site reads past the record R[contribution + geometry] (the readers' [I]).
+//
+// Sun shadow tuning (`sun_shadow_tuning.hlsli`; each place calls `larp_sun_gate` or `larp_sun_cap`):
+// the console's history-drop threshold for a moving caster, max(0.05, ...), goes through larp_sun_gate,
+// which scales it and notes a caster past the console's own; the console's history cap (4.0, or 2.0 at
+// one ray in eight) goes through larp_sun_cap, longer for a still caster, shorter for a kept moving one.
+//
 // The rest is the translation as it came: every name is a number of the decompile.
 
 #include "view_heap_layout.hlsli"
+#include "sun_shadow_tuning.hlsli"
 
 static uint _189;
 static bool _24534;
@@ -2878,7 +2885,7 @@ void comp_main()
                     float _8270 = ((_8264 == 0.0f) || (_8265 == 0.0f)) ? 0.0f : _8266;
                     uint _8271 = asuint(_8270);
                     uint _8307;
-                    if (asfloat(_8236) <= ((((1028443341u | _8271) & 2147483647u) == 0u) ? asfloat(1028443341u & _8271) : max(0.0500000007450580596923828125f, _8270)))
+                    if (asfloat(_8236) <= ((((1028443341u | _8271) & 2147483647u) == 0u) ? asfloat(1028443341u & _8271) : larp_sun_gate(asfloat(_8236), max(0.0500000007450580596923828125f, _8270))))
                     {
                         uint _8287 = asuint(asfloat(table_lists.Load<uint>((_169 >> 2u) * 4 + 0)));
                         bool _8289 = (_8287 >> 31u) != 0u;
@@ -2977,7 +2984,7 @@ void comp_main()
                     {
                         _8545 = 0u;
                     }
-                    uint _8547 = (_568 || _8241) ? 1065353216u : 1082130432u;
+                    uint _8547 = (_568 || _8241) ? 1065353216u : larp_sun_cap(1082130432u);
                     uint _9207;
                     uint _9208;
                     uint _9209;
@@ -6996,7 +7003,7 @@ void comp_main()
                     float _19806 = ((_19800 == 0.0f) || (_19801 == 0.0f)) ? 0.0f : _19802;
                     uint _19807 = asuint(_19806);
                     uint _19841;
-                    if (asfloat(_19772) <= ((((1028443341u | _19807) & 2147483647u) == 0u) ? asfloat(1028443341u & _19807) : max(0.0500000007450580596923828125f, _19806)))
+                    if (asfloat(_19772) <= ((((1028443341u | _19807) & 2147483647u) == 0u) ? asfloat(1028443341u & _19807) : larp_sun_gate(asfloat(_19772), max(0.0500000007450580596923828125f, _19806))))
                     {
                         uint _19821 = asuint(asfloat(table_lists.Load<uint>((_169 >> 2u) * 4 + 0)));
                         bool _19823 = (_19821 >> 31u) != 0u;
@@ -7098,7 +7105,7 @@ void comp_main()
                     {
                         _20072 = 0u;
                     }
-                    uint _20074 = (_12240 || _19777) ? 1065353216u : 1082130432u;
+                    uint _20074 = (_12240 || _19777) ? 1065353216u : larp_sun_cap(1082130432u);
                     uint _20730;
                     uint _20731;
                     uint _20732;
