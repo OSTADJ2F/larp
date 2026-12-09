@@ -87,9 +87,10 @@ pub(crate) fn anchor_entries(hash: &str) -> Option<(u8, [u32; 3])> {
 }
 
 /// The reflections' spatial filters, `sr_denoising:CS_SpatialFilter` and
-/// `CS_SpatialFilter_Std` (same bindings): they write the quarter-resolution
-/// hit distance, `u32` (user data 5's table, root parameter 1, dword 80):
-/// per 2x2 block (+-distance, a vector), negative where the filter had
+/// `CS_SpatialFilter_Std` (same bindings): they write the hit distance,
+/// `u32` (user data 5's table, root parameter 1, dword 80): per 2x2 block
+/// (+-distance, a vector) at the block's coordinates, into a texture of the
+/// render size (seen in game, RGBA16F), negative where the filter had
 /// samples (`DENOISING-RR-BRIEF.md` 10a).
 pub(crate) const HIT_WRITERS: [&str; 2] = ["ff6fdf23ce0b9048", "63381c3250b287fa"];
 pub(crate) const HIT_TABLE: u8 = 1;
@@ -134,11 +135,14 @@ pub(crate) fn hit_copy_layout(layout: u32) -> bool {
     layout == crate::barriers::LAYOUT_UNORDERED_ACCESS || layout == crate::barriers::LAYOUT_COMMON
 }
 
-/// Whether a texture of `size` is a quarter-resolution one (half each side,
-/// rounded either way) for a render size of `render`.
-pub(crate) fn quarter_of(size: (u64, u32), render: [u32; 2]) -> bool {
-    let half = |side: u32, of: u32| of != 0 && (side == of / 2 || side == of.div_ceil(2));
-    u32::try_from(size.0).is_ok_and(|w| half(w, render[0])) && half(size.1, render[1])
+/// Whether a hit distance texture of `size` holds the render size's 2x2
+/// blocks at their places: the render size itself (the title's: the filter
+/// writes the top left quarter, `CS_SpatialFilter_Std` 0x14d4 stores at
+/// the block's own coordinates), or a quarter of it (half each side,
+/// rounded either way).
+pub(crate) fn hit_texture_fits(size: (u64, u32), render: [u32; 2]) -> bool {
+    let fits = |side: u32, of: u32| of != 0 && (side == of || side == of / 2 || side == of.div_ceil(2));
+    u32::try_from(size.0).is_ok_and(|w| fits(w, render[0])) && fits(size.1, render[1])
 }
 
 /// What a G-buffer copy is for an upscaler dispatch of a render frame.
@@ -468,16 +472,16 @@ pub(crate) fn after_hit_writer(list: &HostList, hash: &str, view: Option<View>) 
     // SAFETY: a live resource.
     let desc = unsafe { theirs.texture.GetDesc() };
     let render = crate::dlssrr::render_size();
-    if !quarter_of((desc.Width, desc.Height), render) || hit_view_format(desc.Format).is_none() {
+    if !hit_texture_fits((desc.Width, desc.Height), render) || hit_view_format(desc.Format).is_none() {
         said(format!(
-            "{hash}: its texture is {}x{} in format {}, not a float texture of a quarter of the render size {}x{}",
+            "{hash}: its texture is {}x{} in format {}, not a float texture of the render size {}x{} or a quarter of it",
             desc.Width, desc.Height, desc.Format.0, render[0], render[1]
         ));
         return;
     }
     let now = crate::dlss::render_frame();
     let mut hit = held(&HIT_STATE);
-    // One a frame: the first quarter-size writer's (the title's opaque,
+    // One a frame: the first fitting writer's (the title's opaque,
     // glass and water reflections may each have one).
     if hit.stamps.stamped(now) {
         static SAID: AtomicBool = AtomicBool::new(false);
@@ -839,7 +843,7 @@ pub(crate) fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::{Constants, Stamps, Take, anchor_entries, gbuffer_formats, hit_copy_layout, hit_view_format, hit_writer, quarter_of};
+    use super::{Constants, Stamps, Take, anchor_entries, gbuffer_formats, hit_copy_layout, hit_texture_fits, hit_view_format, hit_writer};
 
     #[test]
     fn only_a_float_hit_distance_is_read() {
@@ -870,14 +874,18 @@ mod tests {
     }
 
     #[test]
-    fn the_hit_distance_comes_from_a_quarter_size_texture() {
-        assert!(quarter_of((744, 416), [1488, 832]));
+    fn the_hit_distance_comes_from_a_render_size_or_quarter_size_texture() {
+        // The filter writes one texel per 2x2 block at the block's place: in
+        // the title's texture of the render size (as it is, 1488x832 at
+        // 1488x832), its top left quarter; or a quarter-size one whole.
+        assert!(hit_texture_fits((1488, 832), [1488, 832]));
+        assert!(hit_texture_fits((744, 416), [1488, 832]));
         // An odd render side rounds either way.
-        assert!(quarter_of((745, 417), [1489, 833]));
-        assert!(quarter_of((744, 416), [1489, 833]));
-        assert!(!quarter_of((1488, 832), [1488, 832]));
-        assert!(!quarter_of((372, 208), [1488, 832]));
-        assert!(!quarter_of((744, 416), [0, 0]));
+        assert!(hit_texture_fits((745, 417), [1489, 833]));
+        assert!(hit_texture_fits((744, 416), [1489, 833]));
+        assert!(!hit_texture_fits((372, 208), [1488, 832]));
+        assert!(!hit_texture_fits((2560, 1440), [1488, 832]));
+        assert!(!hit_texture_fits((744, 416), [0, 0]));
     }
 
     #[test]
