@@ -1559,6 +1559,31 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
     }
 }
 
+/// Whether the `count`th history reset is said: the first 8, then each
+/// that doubles the count, so a log shows how often they come without a
+/// line a frame.
+fn reset_said(count: u64) -> bool {
+    count <= 8 || count.is_power_of_two()
+}
+
+/// DLSS's history was voided at `dispatch` (`Reset`): asked by the title
+/// (`title`, its camera cut) or because the dispatch before it never
+/// reached NGX. NVIDIA's guide (3.13) warns that resets beyond real scene
+/// changes cause temporal flickering and heavy aliasing, so release builds
+/// say them too (the first few, then at each doubling).
+fn history_reset(title: bool, dispatch: u64) {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, Relaxed) + 1;
+    if reset_said(count) {
+        tracing::info!(
+            count,
+            dispatch,
+            by = if title { "the title (camera cut)" } else { "the layer (a dispatch missed or failed)" },
+            "DLSS: history reset; count is the total since the start, dispatch the context's dispatches so far"
+        );
+    }
+}
+
 fn once_unknown(call: &str, kind: u64) {
     static SAID: AtomicBool = AtomicBool::new(false);
     if !SAID.swap(true, Relaxed) {
@@ -1817,7 +1842,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
     let mut code = FFX_ERROR;
     let mut ran = false;
-    let (title_depth, title_vectors) = (depth, vectors);
+    let (title_depth, title_vectors, title_reset) = (depth, vectors, reset);
     crate::list::with_state(title_list, |list, state| {
         ran = true;
         let found = (input(list, color), input(list, depth), input(list, vectors), output(list, out));
@@ -1933,6 +1958,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         if succeeded(result) {
             EVALUATED.fetch_add(1, Relaxed);
             RESETS.fetch_add(u64::from(reset), Relaxed);
+            if reset {
+                history_reset(title_reset, dispatch);
+            }
             code = FFX_OK;
             crate::sharpen::record(list, state, out, ctx.flags & FFX_HDR != 0);
             // The frame's depth, motion vectors and camera, for the frame
@@ -2134,6 +2162,12 @@ mod tests {
         assert_eq!(phase_count(2560, 2560), 16); // DLAA
         // A render width of 0 is taken as 1.
         assert_eq!(phase_count(0, 2560), phase_count(1, 2560));
+    }
+
+    #[test]
+    fn history_resets_are_said_at_first_then_at_each_doubling() {
+        let said: Vec<u64> = (1..=100).filter(|&n| super::reset_said(n)).collect();
+        assert_eq!(said, [1, 2, 3, 4, 5, 6, 7, 8, 16, 32, 64]);
     }
 
     #[test]
