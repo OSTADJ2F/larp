@@ -295,7 +295,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                 .map(|c| c.value)
         }
         // One of the option's own values, by its text.
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::TaaScale | Target::JitterPattern | Target::FilmGrain => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::TaaScale | Target::JitterPattern | Target::RayReconstruction | Target::RrPreset | Target::FilmGrain => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
         // to each frame, 3 two, 4 three, 5 four, 6 five.
         Target::FrameGeneration => match text.trim() {
@@ -363,6 +363,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TaaScale => larp_gpu::dlss::ask_taa_scale(value),
         Target::DlssPreset => larp_gpu::dlss::ask_preset(value.map(|v| v as u32)),
         Target::JitterPattern => larp_gpu::dlss::ask_halton(value == Some(1.0)),
+        Target::RayReconstruction => larp_gpu::dlssrr::ask(value == Some(1.0)),
+        Target::RrPreset => larp_gpu::dlssrr::ask_preset(value.map(|v| v as u32)),
         Target::FilmGrain => larp_gpu::grain::ask(value != Some(0.0)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
@@ -426,7 +428,8 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
-        Target::DlssPreset | Target::JitterPattern | Target::FilmGrain | Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => {
+        Target::RayReconstruction => larp_gpu::dlssrr::status(),
+        Target::DlssPreset | Target::JitterPattern | Target::RrPreset | Target::FilmGrain | Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => {
             String::new()
         }
     }
@@ -992,6 +995,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             Target::UpscalerScale
             | Target::DlssPreset
             | Target::JitterPattern
+            | Target::RayReconstruction
+            | Target::RrPreset
             | Target::FilmGrain
             | Target::TaaScale
             | Target::Reflex
@@ -1042,6 +1047,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             Target::UpscalerScale
             | Target::DlssPreset
             | Target::JitterPattern
+            | Target::RayReconstruction
+            | Target::RrPreset
             | Target::FilmGrain
             | Target::TaaScale
             | Target::Reflex
@@ -1424,6 +1431,30 @@ mod tests {
         assert_eq!(preset_from_env("12"), Some(12.0));
         for refused in ["A", "D", "G", "N", "O", "14", "1", "junk", ""] {
             assert_eq!(preset_from_env(refused), None, "{refused:?}");
+        }
+    }
+
+    /// Ray Reconstruction and its preset are the layer's own, with no
+    /// variable: off, and F, at default.
+    #[test]
+    fn ray_reconstruction_is_off_or_on_and_its_preset_f_by_default() {
+        let def = SETTINGS.iter().find(|s| s.key == "ray_reconstruction").unwrap();
+        assert_eq!(def.target, Target::RayReconstruction);
+        assert!(!def.target.in_block());
+        assert_eq!(def.target.layer_default(), Some("off"));
+        assert_eq!(def.env, None);
+        let choices: Vec<(&str, f64)> = def.choices.iter().map(|c| (c.text, c.value)).collect();
+        assert_eq!(choices, [("off", 0.0), ("on", 1.0)]);
+        let def = SETTINGS.iter().find(|s| s.key == "rr_preset").unwrap();
+        assert_eq!(def.target, Target::RrPreset);
+        assert!(!def.target.in_block());
+        assert_eq!(def.target.layer_default(), Some("F"));
+        assert_eq!(def.env, None);
+        let choices: Vec<(&str, f64)> = def.choices.iter().map(|c| (c.text, c.value)).collect();
+        assert_eq!(choices, [("auto", 0.0), ("D", 4.0), ("E", 5.0), ("F", 6.0)]);
+        // NGX's numbers, as the layer asks them.
+        for c in def.choices {
+            assert!(larp_gpu::dlssrr::PRESETS.contains(&(c.value as u32)), "{}", c.text);
         }
     }
 

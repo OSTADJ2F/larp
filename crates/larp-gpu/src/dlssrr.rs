@@ -97,8 +97,12 @@ pub(crate) fn available() -> Result<(), &'static str> {
 /// (`NVSDK_NGX_RayReconstruction_Hint_Render_Preset`): 0, NVIDIA's for the
 /// mode; D (4) and E (5), transformer models; F (6), "default model RR2".
 /// 1 to 3 are removed, 7 to 15 "do not use".
-pub(crate) const PRESETS: [u32; 4] = [0, 4, 5, 6];
+pub const PRESETS: [u32; 4] = [0, 4, 5, 6];
 pub(crate) const PRESET_F: u32 = 6;
+
+/// The least jitter phases while Ray Reconstruction runs (G-3.6: "at least
+/// 32", more is better).
+pub(crate) const PHASES_LEAST: i32 = 64;
 
 /// The settings' switch and preset ([`ask`], [`ask_preset`]).
 static ASKED: AtomicBool = AtomicBool::new(false);
@@ -110,6 +114,8 @@ static GIVEN_UP: OnceLock<String> = OnceLock::new();
 /// thread, taken at the next dispatch.
 pub fn ask(on: bool) {
     ASKED.store(on, Relaxed);
+    // Halton while it is on (`crate::dlss` `jitter_byte`).
+    crate::dlss::put_jitter_pattern();
 }
 
 /// The switch alone: with it off nothing of this module's runs.
@@ -270,8 +276,51 @@ impl Slot {
 /// Since the start: features made and released.
 static CREATED: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
-/// The last evaluation's sizes and preset, for the status line (0: none).
-static LAST: Mutex<Option<Made>> = Mutex::new(None);
+/// The last evaluation's sizes and preset and its frame, for the status line.
+static LAST: Mutex<Option<(Made, u64)>> = Mutex::new(None);
+/// A last evaluation older than this many frames is not "running".
+const STALE_FRAMES: u64 = 120;
+
+/// For the settings menu and the upscaler's status: what runs, or why
+/// Ray Reconstruction does not.
+pub fn status() -> String {
+    let dlss = crate::dlss::upscaler() == crate::dlss::DLSS;
+    let now = crate::frame::current();
+    let last = LAST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .filter(|&(_, frame)| now.saturating_sub(frame) <= STALE_FRAMES)
+        .map(|(made, _)| made);
+    status_of(asked(), available(), GIVEN_UP.get().map(String::as_str), dlss, last)
+}
+
+/// [`status`] from what it reads.
+fn status_of(asked: bool, available: Result<(), &str>, given_up: Option<&str>, dlss: bool, last: Option<Made>) -> String {
+    use larp_core::i18n::{format, text};
+    if !asked {
+        return text("status.rr_off").to_owned();
+    }
+    if !dlss {
+        return text("status.rr_needs_dlss").to_owned();
+    }
+    if let Err(why) = available {
+        return format("status.rr_not_available", &[&why]);
+    }
+    if let Some(why) = given_up {
+        return format("status.rr_given_up", &[&why]);
+    }
+    match last {
+        Some(m) => format(
+            "status.rr_running",
+            &[
+                &preset_name(m.preset),
+                &format_args!("{}x{}", m.render[0], m.render[1]),
+                &format_args!("{}x{}", m.output[0], m.output[1]),
+            ],
+        ),
+        None => text("status.rr_waiting").to_owned(),
+    }
+}
 
 /// What the title's dispatch gives the evaluation (`crate::dlss` `dispatch`):
 /// its context's FidelityFX flags; the host resources of its colour, depth,
@@ -539,7 +588,7 @@ pub(crate) fn evaluate(
     // The list's run needs the feature: released only after it.
     list.hold(Box::new(feature));
     if succeeded(result) {
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(made);
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((made, crate::frame::current()));
     } else {
         give_up(format!("its evaluation failed ({})", result_text(result)));
     }
@@ -610,6 +659,27 @@ mod feature_tests {
         for refused in [1, 2, 3, 7, 15, 99] {
             assert_eq!(offered_preset(Some(refused)), 6, "{refused}");
         }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::{Made, status_of};
+
+    #[test]
+    fn the_status_says_what_runs_or_why_nothing_does() {
+        let made = Made { render: [1488, 832], output: [2560, 1440], preset: 6 };
+        assert!(status_of(false, Ok(()), None, true, Some(made)).starts_with("Off"));
+        let s = status_of(true, Ok(()), None, false, None);
+        assert!(s.contains("DLSS"), "{s}");
+        let s = status_of(true, Err("needs driver 580.0 or newer"), None, true, None);
+        assert!(s.contains("580.0"), "{s}");
+        let s = status_of(true, Ok(()), Some("its evaluation failed (0xbad00004)"), true, Some(made));
+        assert!(s.contains("0xbad00004"), "{s}");
+        let s = status_of(true, Ok(()), None, true, Some(made));
+        assert!(s.contains('F') && s.contains("1488x832") && s.contains("2560x1440"), "{s}");
+        let s = status_of(true, Ok(()), None, true, None);
+        assert!(s.contains("G-buffer"), "{s}");
     }
 }
 

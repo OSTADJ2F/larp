@@ -36,6 +36,12 @@ pub enum Target {
     /// The sub-pixel jitter sequence on the FidelityFX path (`larp_gpu::dlss`
     /// `ask_halton`): 0 the title's own R2, 1 Halton.
     JitterPattern,
+    /// DLSS Ray Reconstruction in place of DLSS's upscaling
+    /// (`larp_gpu::dlssrr` `ask`): 0 off, 1 on.
+    RayReconstruction,
+    /// The model Ray Reconstruction runs (`larp_gpu::dlssrr` `ask_preset`):
+    /// NGX's preset number, 0 for NVIDIA's per mode.
+    RrPreset,
     /// The render size of the title's own temporal upscaler (TAA2) as a
     /// part of the output size, its result then resolved at the whole
     /// output (`apps/larp` `taa_ratios`); at default the title's own
@@ -92,6 +98,8 @@ impl Target {
             Target::UpscalerScale => Some("performance"),
             Target::DlssPreset => Some("M"),
             Target::JitterPattern => Some("R2"),
+            Target::RayReconstruction => Some("off"),
+            Target::RrPreset => Some("F"),
             Target::TaaScale => Some("2/3"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
@@ -116,6 +124,8 @@ impl Target {
             Target::UpscalerScale
             | Target::DlssPreset
             | Target::JitterPattern
+            | Target::RayReconstruction
+            | Target::RrPreset
             | Target::TaaScale
             | Target::Reflex
             | Target::Upscaler
@@ -388,6 +398,30 @@ pub const SETTINGS: &[Setting] = &[
         // `ask_halton`, AMD's runtime on FSR). Taken at the next frame.
         target: Target::JitterPattern,
         choices: &[c("R2", 0.0), c("Halton", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ray_reconstruction",
+        page: Page::Picture,
+        label: "DLSS Ray Reconstruction",
+        about: "NVIDIA's denoising upscaler in place of DLSS upscaling: it also cleans ray-traced reflections, shadows and lighting. Modes performance, balanced, quality, ultra performance and native; ultra quality stays with DLSS upscaling. Costs more GPU time than DLSS (about 4 ms at 1440p performance on an RTX 4070) and about 270 MB more video memory, and forces Halton jitter. Changes at once; used only while DLSS upscales.",
+        // `larp_gpu::dlssrr`: evaluated at the FidelityFX dispatch in place
+        // of DLSS's Super Resolution, with guide buffers of the layer's.
+        target: Target::RayReconstruction,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "rr_preset",
+        page: Page::Picture,
+        label: "Ray Reconstruction preset",
+        about: "The model Ray Reconstruction runs. F: the newest model. D, E: the transformer models before it. auto: NVIDIA's choice per mode. Changes at once; used only while Ray Reconstruction is on.",
+        // NGX's preset numbers (`nvsdk_ngx_defs_dlssd.h`), as
+        // `larp_gpu::dlssrr::PRESETS`.
+        target: Target::RrPreset,
+        choices: &[c("auto", 0.0), c("D", 4.0), c("E", 5.0), c("F", 6.0)],
         when: When::Now,
         env: None,
     },

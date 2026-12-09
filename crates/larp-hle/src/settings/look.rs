@@ -111,7 +111,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.upscaling",
         &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "dlss_preset", "jitter_pattern", "upscaler_sharpening"]),
+            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "dlss_preset", "ray_reconstruction", "rr_preset", "jitter_pattern", "upscaler_sharpening"]),
             ("look.section.detail", &["taa", "texture_detail", "+graphics_preset"]),
         ],
     ),
@@ -928,6 +928,12 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
         "dlss_preset" => opt_of(s, "upscaler").and_then(value_of).is_some_and(|v| v != 1.0),
         // The title's own TAA2 makes its jitter itself.
         "jitter_pattern" => !upscaler_on(s),
+        // Ray Reconstruction runs in place of DLSS's upscaling only.
+        "ray_reconstruction" => opt_of(s, "upscaler").and_then(value_of).is_some_and(|v| v != 1.0),
+        "rr_preset" => {
+            opt_of(s, "upscaler").and_then(value_of).is_some_and(|v| v != 1.0)
+                || opt_of(s, "ray_reconstruction").and_then(value_of).is_none_or(|v| v != 1.0)
+        }
         _ => false,
     }
 }

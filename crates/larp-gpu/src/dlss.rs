@@ -298,7 +298,12 @@ pub fn status() -> String {
             said.push(larp_core::i18n::text(key).to_owned());
         }
         taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
-            DLSS => said.push(larp_core::i18n::text("status.dlss_answers").to_owned()),
+            DLSS => {
+                said.push(larp_core::i18n::text("status.dlss_answers").to_owned());
+                if crate::dlssrr::asked() {
+                    said.push(crate::dlssrr::status());
+                }
+            }
             DITTO => said.push(match crate::fsr::version(crate::ffx::Library::Ditto) {
                 Some(v) => larp_core::i18n::format("status.ditto_version_answers", &[&v]),
                 None => larp_core::i18n::text("status.ditto_answers").to_owned(),
@@ -1062,19 +1067,28 @@ pub fn ask_halton(halton: bool) {
 /// Puts the pattern asked for in the title's byte, where it is known. The
 /// title's constructor sets the byte to 1 when the title starts, before it
 /// makes any FidelityFX context, so each new context puts it again
-/// ([`create_context`]).
-fn put_jitter_pattern() {
+/// ([`create_context`]). Ray Reconstruction asked has Halton whatever the
+/// pattern asked ([`jitter_byte`]).
+pub(crate) fn put_jitter_pattern() {
     let at = OWN_JITTER_AT.load(Relaxed);
     if at != 0 {
+        let byte = jitter_byte(HALTON.load(Relaxed), crate::dlssrr::able());
         // SAFETY: a byte of the title's data (`apps/larp`, from this build's
         // table) that only its constructor writes and its jitter callback
         // reads, once per frame: either value is one it reads.
-        unsafe { (at as *mut u8).write_volatile(u8::from(!HALTON.load(Relaxed))) };
+        unsafe { (at as *mut u8).write_volatile(byte) };
     }
 }
 
+/// The title's byte for its jitter: 1 its own R2 sequence, 0 the query's
+/// Halton, asked (`halton`) or because Ray Reconstruction is (`rr`; NVIDIA's
+/// RR guide 3.6 defers to the DLSS guide 3.7, Halton).
+fn jitter_byte(halton: bool, rr: bool) -> u8 {
+    u8::from(!(halton || rr))
+}
+
 fn jitter_pattern_name() -> &'static str {
-    if HALTON.load(Relaxed) { "Halton (asked of the upscaler)" } else { "the title's own R2" }
+    if HALTON.load(Relaxed) || crate::dlssrr::able() { "Halton (asked of the upscaler)" } else { "the title's own R2" }
 }
 
 fn preset_name(preset: u32) -> String {
@@ -1510,6 +1524,14 @@ fn phase_count(render: u32, display: u32) -> i32 {
     ((8.0 * ratio * ratio).ceil() as i32).max(16)
 }
 
+/// [`phase_count`], or with Ray Reconstruction (`rr`) never fewer than
+/// [`crate::dlssrr::PHASES_LEAST`]: its guide (3.6) asks at least 32 and
+/// says more is better.
+fn phases(render: u32, display: u32, rr: bool) -> i32 {
+    let count = phase_count(render, display);
+    if rr { count.max(crate::dlssrr::PHASES_LEAST) } else { count }
+}
+
 /// FSR's Halton number (`ffx_fsr3upscaler.cpp` `halton`).
 fn halton(index: i32, base: i32) -> f32 {
     let (mut f, mut result) = (1.0f32, 0.0f32);
@@ -1556,7 +1578,9 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
             if render == 0 || out.is_null() {
                 return FFX_PARAMETER;
             }
-            let count = phase_count(render, display);
+            let ratio = render as f32 / display.max(1) as f32;
+            let rr = crate::dlssrr::able() && crate::dlssrr::rr_mode(ratio).is_some();
+            let count = phases(render, display, rr);
             // SAFETY: the title's out pointer.
             unsafe { out.write(count) };
             FFX_OK
@@ -2155,7 +2179,7 @@ mod taa_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{History, PRESET_M, denied, offered_preset, parse_negate_jitter, phase_count, preset_name};
+    use super::{History, PRESET_M, denied, jitter_byte, offered_preset, parse_negate_jitter, phase_count, phases, preset_name};
 
     const NGX_SUCCESS: u32 = 1;
     const NGX_FAIL: u32 = 0xBAD0_0000;
@@ -2242,6 +2266,29 @@ mod tests {
         assert_eq!(phase_count(2560, 2560), 16); // DLAA
         // A render width of 0 is taken as 1.
         assert_eq!(phase_count(0, 2560), phase_count(1, 2560));
+    }
+
+    #[test]
+    fn jitter_phases_with_ray_reconstruction_are_64_or_more() {
+        // NVIDIA's RR guide (3.6): at least 32, more is better; 64 here.
+        assert_eq!(phases(853, 2560, true), 73); // 3.0x: SR's minimum is past 64
+        assert_eq!(phases(1280, 2560, true), 64); // 2.0x
+        assert_eq!(phases(1488, 2560, true), 64); // 1.72x
+        assert_eq!(phases(1712, 2560, true), 64); // 1.5x
+        assert_eq!(phases(2560, 2560, true), 64); // DLAA
+        // Without it, Super Resolution's count.
+        for render in [853, 1280, 1488, 1712, 1968, 2560] {
+            assert_eq!(phases(render, 2560, false), phase_count(render, 2560), "{render}");
+        }
+    }
+
+    #[test]
+    fn ray_reconstruction_jitters_by_halton_whatever_the_pattern_asked() {
+        // The title's byte: 1 its own R2, 0 the query's Halton.
+        assert_eq!(jitter_byte(false, false), 1);
+        assert_eq!(jitter_byte(true, false), 0);
+        assert_eq!(jitter_byte(false, true), 0);
+        assert_eq!(jitter_byte(true, true), 0);
     }
 
     #[test]
