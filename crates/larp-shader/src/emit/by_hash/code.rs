@@ -937,5 +937,120 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     Code { len: 2240, fnv: 0x344d95a200f626b7, every_host: true, from: 0x798, to: 0x79c,
         words: &[0x9304_0D0C] }, // s_mul_i32 s4, s12, s13 (the list stride)
+    // Denoiser fixes for motion and disocclusion (2026-12-09): the title's denoisers fall back to a
+    // handful of raw rays where history is lost, which its blurry TAA hid and DLSS shows.
+    //
+    // CS_SVGF_Temporal_d8e91d7c (the per-pixel GI rays' SVGF), its three no-history paths: the
+    // spatial fallback accumulates (w x)^2 and divides by (sum w)^2, a second moment never above the
+    // mean squared, so every disoccluded pixel stores a variance of 0 and the a-trous passes' luminance
+    // weight shuts for the next ~10 frames. Accumulated as w x^2 over sum w, the standard moment.
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0xac4, to: 0xac8, every_host: true, words: &[0x5628_451C] }, // v_fmac v20, v28, v28 -> v28, v34
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0xc94, to: 0xc98, every_host: true, words: &[0x5628_451C] }, // v_fmac v20, v28, v28 -> v28, v34
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0xcd8, to: 0xcdc, every_host: true, words: &[0x0E30_291D] }, // M2 x 1/(sum w)^2 (v28) -> x 1/sum w (v29)
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0xf14, to: 0xf18, every_host: true, words: &[0x561E_3D18] }, // v_fmac v15, v24, v24 -> v24, v30
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0x10e4, to: 0x10e8, every_host: true, words: &[0x561E_3D18] }, // v_fmac v15, v24, v24 -> v24, v30
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0x1128, to: 0x112c, every_host: true, words: &[0x0E08_1F17] }, // M2 x 1/(sum w)^2 (v4) -> x 1/sum w (v23)
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0x135c, to: 0x1360, every_host: true, words: &[0x561E_3715] }, // v_fmac v15, v21, v21 -> v21, v27
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0x152c, to: 0x1530, every_host: true, words: &[0x561E_3715] }, // v_fmac v15, v21, v21 -> v21, v27
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0x1570, to: 0x1574, every_host: true, words: &[0x0E08_1F12] }, // M2 x 1/(sum w)^2 (v4) -> x 1/sum w (v18)
+    // CS_DenoiseShadowMask_113e2add (local lights' shadow mask, 5-tap plus): a tap past its 8x8 tile
+    // reads the shadow of the right neighbour tile but tested the depth of the wrong one: the left tap
+    // that of the tile to the right (tile dx +1), the up tap that of the tile below (row +8). Now the
+    // left and upper tiles' depths, as the shadow values are.
+    Code { len: 2304, fnv: 0xe147_4408_0d6f_27f6, from: 0x34c, to: 0x350, every_host: true, words: &[0x01A9_8314] }, // v_cndmask v17, v20, 1 -> -1
+    Code { len: 2304, fnv: 0xe147_4408_0d6f_27f6, from: 0x6a8, to: 0x6ac, every_host: true, words: &[0x0321_0717] }, // v_lshl_add v15, v23, 3, 8 -> -8
+    // CS_DenoiseSpatial_0e2554f4 (the HQ ray-traced sun shadow's spatial pass): its 8 Poisson taps
+    // weigh flat (the widest blur) while the centre's history is at most 1 frame, by falloff weights
+    // past it; now while at most 2 (the temporal pass's radius floor is in sun_shadow_tuning.hlsli).
+    Code { len: 4864, fnv: 0x0c14_1219_9755_134e, from: 0x464, to: 0x468, every_host: true, words: &[0x7C02_04F4] }, // v_cmp_lt_f32 vcc, 1.0, v2 -> 2.0, v2
+    // CS_ScreenSpaceBentCones_DisocclusionDilate_f45318ef: spreads the GI's reset-history mask 4 px
+    // (a 9x9 filter) around moving and revealed edges, so a halo around cars and fences restarts from
+    // one noisy frame; now 2 px (5x5): the loops run -2..2.
+    Code { len: 1664, fnv: 0xd76e_f3cb_0aa1_970e, from: 0xa0, to: 0xa4, every_host: true, words: &[0xBE85_03C2] }, // s_mov_b32 s5, -4 -> -2
+    Code { len: 1664, fnv: 0xd76e_f3cb_0aa1_970e, from: 0xd0, to: 0xd4, every_host: true, words: &[0xBE84_03C2] }, // s_mov_b32 s4, -4 -> -2
+    Code { len: 1664, fnv: 0xd76e_f3cb_0aa1_970e, from: 0x348, to: 0x34c, every_host: true, words: &[0xBE85_03C2] }, // s_mov_b32 s5, -4 -> -2
+    Code { len: 1664, fnv: 0xd76e_f3cb_0aa1_970e, from: 0x328, to: 0x32c, every_host: true, words: &[0xBF06_8304] }, // s_cmp_eq_u32 s4, 5 -> 3
+    Code { len: 1664, fnv: 0xd76e_f3cb_0aa1_970e, from: 0x334, to: 0x338, every_host: true, words: &[0xBF06_8302] }, // s_cmp_eq_u32 s2, 5 -> 3
+    Code { len: 1664, fnv: 0xd76e_f3cb_0aa1_970e, from: 0x5a0, to: 0x5a4, every_host: true, words: &[0xBF06_8305] }, // s_cmp_eq_u32 s5, 5 -> 3
+    // CS_ScreenProbes_TemporalResolve_ReflectiveCaustics (a911b49c, 757be8ff): the dilated mask cuts
+    // history as mask^4, now mask^2; a pixel that has history keeps at least 2 frames of it (was 1:
+    // a lone fresh frame), while a revealed pixel's length is still its old one + 1.
+    Code { len: 7808, fnv: 0xe36f_ad00_adf6_e332, from: 0x1014, to: 0x1018, every_host: true, words: &[0x7E30_0318] }, // v_mul_legacy_f32 v24, v24, v24 -> v_mov_b32 v24, v24 (mask^4 -> mask^2)
+    Code { len: 7808, fnv: 0xe36f_ad00_adf6_e332, from: 0x1104, to: 0x1108, every_host: true, words: &[0x2030_30F4] }, // v_max_f32 v24, 1.0, v24 -> 2.0
+    Code { len: 11072, fnv: 0xc542_ef8b_020c_5b35, from: 0x18c0, to: 0x18c4, every_host: true, words: &[0x7E50_0328] }, // v_mul_legacy_f32 v40, v40, v40 -> v_mov_b32 v40, v40 (mask^4 -> mask^2)
+    Code { len: 11072, fnv: 0xc542_ef8b_020c_5b35, from: 0x19c0, to: 0x19c4, every_host: true, words: &[0x2034_34F4] }, // v_max_f32 v26, 1.0, v26 -> 2.0
+    // Local lights' shadow mask: CS_GenerateShadowMasks_Checkerboard_NoHair_5e982407 traces half the
+    // pixels, the half chosen by (x + y + frame) & 1, and copies the other half from the nearest-depth
+    // traced neighbour, so the copied pixels swap every frame (crawl the title's TAA merged). The
+    // phase is fixed (frame index 0). CS_DenoiseShadowMaskLDSPacked_113e2add's tap offset (2 or 3 by a
+    // constant) is 4, to soften the fixed checkerboard's edges.
+    Code { len: 35712, fnv: 0xb6e6_48d7_6401_6f9a, from: 0x88, to: 0x8c, every_host: true, words: &[0x4A08_2280] }, // v_add_nc_u32 v4, s0, v17 -> 0, v17 (checkerboard phase without the frame)
+    Code { len: 3264, fnv: 0x35f4_6c1b_5a4e_f82f, from: 0x2dc, to: 0x2e0, every_host: true, words: &[0xBE95_0384] }, // s_xor_b32 s21, s16, 3 -> s_mov_b32 s21, 4
+    // Sun shadows from the cascades (CS_ShadowRenderTiledCascades and its checkerboard CB variant,
+    // both lighting copies): a 64x64 blue noise plus 0.618 x (frame & 63) rotates the PCF and blocker
+    // kernels, dithers the cascade blend and the depth bias, jitters the contact-shadow march and
+    // the half-res mask's upsample pattern every frame, with no history: the title's TAA averaged it.
+    // The frame index is 0, so the noise is the same every frame (spatial blue noise only).
+    Code { len: 32512, fnv: 0x9100_dd4c_7737_4d21, from: 0x12b4, to: 0x12b8, every_host: true, words: &[0x8702_8036] }, // s_and_b32 s2, s54, 63 -> 0
+    Code { len: 32512, fnv: 0x9100_dd4c_7737_4d21, from: 0x493c, to: 0x4940, every_host: true, words: &[0x8702_8032] }, // s_and_b32 s2, s50, 63 -> 0
+    Code { len: 32512, fnv: 0x9100_dd4c_7737_4d21, from: 0x2774, to: 0x2778, every_host: true, words: &[0x4A36_3680] }, // v_add_nc_u32 v27, s54, v27 -> 0, v27
+    Code { len: 32512, fnv: 0x9100_dd4c_7737_4d21, from: 0x5dfc, to: 0x5e00, every_host: true, words: &[0x4A36_3680] }, // v_add_nc_u32 v27, s50, v27 -> 0, v27
+    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0x133c, to: 0x1340, every_host: true, words: &[0x8708_8058] }, // s_and_b32 s8, s88, 63 -> 0
+    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0x4f44, to: 0x4f48, every_host: true, words: &[0x8708_8058] }, // s_and_b32 s8, s88, 63 -> 0
+    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0x9bd8, to: 0x9bdc, every_host: true, words: &[0x8708_8058] }, // s_and_b32 s8, s88, 63 -> 0
+    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0xda38, to: 0xda3c, every_host: true, words: &[0x8708_8058] }, // s_and_b32 s8, s88, 63 -> 0
+    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0x2d8c, to: 0x2d90, every_host: true, words: &[0x4A54_5480] }, // v_add_nc_u32 v42, s88, v42 -> 0, v42
+    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0x6994, to: 0x6998, every_host: true, words: &[0x4A54_5480] }, // v_add_nc_u32 v42, s88, v42 -> 0, v42
+    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0xb530, to: 0xb534, every_host: true, words: &[0x4A44_4480] }, // v_add_nc_u32 v34, s88, v34 -> 0, v34
+    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0xf37c, to: 0xf380, every_host: true, words: &[0x4A42_4280] }, // v_add_nc_u32 v33, s88, v33 -> 0, v33
+    // Stochastic reflections (sr_denoising), the passes' trust in their history and their blur:
+    // tracing is quarter-res (a ray per 2x2); a temporal resolve keeps history in proportion to
+    // L = sat(2 - |history - mean| / (window x sigma)), the mean and sigma from a 5x5 quarter-res
+    // neighbourhood weighted 1/(1 + 5 d^2) (about 2 rays), so they are noisy and history keeps being
+    // rejected down to a floor of 0.25: a pixel is then 75% one ray. Here, in every resolve that has
+    // them: neighbourhood weight 1/(1 + 2 d^2), the luminance window doubled, the floor 0.4.
+    // The blurs (BilateralBlur*, SpatialFilter*) take at least 4 taps (were 2). BilateralBlur's
+    // radius doubles while the pixel's history (TR2's metadata bits 10-12) is under 4 frames:
+    // v_bfe_i32 takes bit 12 (-1 from 4 frames on) in place of the metadata's 0x7f mask (only its
+    // byte 0 is read after it, and TR2 writes nothing above bit 6 there); shifted to the exponent
+    // (in the v_nop's slot) and added to 1.0's bits it is 1.0 or 0.5, which the radius base s59
+    // is multiplied by in place of the constant 0.5 (no ldexp: the translation has none). TR2 also restarts the blur's
+    // strength at 0.5 after a reset (was 0.4).
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x894, to: 0x898, every_host: true, words: &[0x0000_4000] }, // TR2_Opaque_FrameStatistics: v_fma_f16 lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x964, to: 0x968, every_host: true, words: &[0x0000_4000] }, // TR2_Opaque_FrameStatistics: v_fma_f16 lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0xa34, to: 0xa38, every_host: true, words: &[0x0000_4000] }, // TR2_Opaque_FrameStatistics: v_fma_f16 lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0xb04, to: 0xb08, every_host: true, words: &[0x0000_4000] }, // TR2_Opaque_FrameStatistics: v_fma_f16 lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0xbd4, to: 0xbd8, every_host: true, words: &[0x0000_4000] }, // TR2_Opaque_FrameStatistics: v_fma_f16 lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x1c04, to: 0x1c08, every_host: true, words: &[0x03D1_E91E] }, // TR2: v_fma_f16 v21, v30, 1.0, 1.0 -> 2.0, 2.0 (window)
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x1c0c, to: 0x1c10, every_host: true, words: &[0x03D9_ED1E] }, // TR2: v_fma_f16 v22, v30, 2.0, 2.0 -> 4.0, 4.0 (window)
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x1c88, to: 0x1c8c, every_host: true, words: &[0x3ECC_CCCD] }, // TR2: history floor 0.25 -> 0.4
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x1b7c, to: 0x1b80, every_host: true, words: &[0x3F00_0000] }, // TR2: blur strength after a reset 0.4 -> 0.5
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x1da4, to: 0x1da8, every_host: true, words: &[0x3F00_0000] }, // TR2: blur strength after a reset 0.4 -> 0.5
+    Code { len: 9728, fnv: 0x4a91_3b36_d8c4_f41d, from: 0xae4, to: 0xae8, every_host: true, words: &[0x0000_4000] }, // TR1_Alpha: lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 9728, fnv: 0x4a91_3b36_d8c4_f41d, from: 0xc04, to: 0xc08, every_host: true, words: &[0x0000_4000] }, // TR1_Alpha: lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 9728, fnv: 0x4a91_3b36_d8c4_f41d, from: 0xd34, to: 0xd38, every_host: true, words: &[0x0000_4000] }, // TR1_Alpha: lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 9728, fnv: 0x4a91_3b36_d8c4_f41d, from: 0x1054, to: 0x1058, every_host: true, words: &[0x0000_4000] }, // TR1_Alpha: lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 9728, fnv: 0x4a91_3b36_d8c4_f41d, from: 0x1304, to: 0x1308, every_host: true, words: &[0x0000_4000] }, // TR1_Alpha: lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 9728, fnv: 0x4a91_3b36_d8c4_f41d, from: 0x2228, to: 0x222c, every_host: true, words: &[0x0E2A_1AF6] }, // TR1_Alpha: v_add_f32 v21, v13, v13 -> v_mul_legacy_f32 v21, 4.0, v13 (window)
+    Code { len: 9728, fnv: 0x4a91_3b36_d8c4_f41d, from: 0x2240, to: 0x2244, every_host: true, words: &[0x0419_EF0D] }, // TR1_Alpha: v_fma_f32 v6, v13, -2.0, abs(v6) -> -4.0 (window)
+    Code { len: 9728, fnv: 0x4a91_3b36_d8c4_f41d, from: 0x227c, to: 0x2280, every_host: true, words: &[0x3ECC_CCCD] }, // TR1_Alpha: history floor 0.25 -> 0.4
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0x794, to: 0x798, every_host: true, words: &[0x0000_4000] }, // TR1_Opaque: lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0x864, to: 0x868, every_host: true, words: &[0x0000_4000] }, // TR1_Opaque: lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0x934, to: 0x938, every_host: true, words: &[0x0000_4000] }, // TR1_Opaque: lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0xa04, to: 0xa08, every_host: true, words: &[0x0000_4000] }, // TR1_Opaque: lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0xad4, to: 0xad8, every_host: true, words: &[0x0000_4000] }, // TR1_Opaque: lit(0x4500) -> lit(0x4000) (5 -> 2)
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0x18b8, to: 0x18bc, every_host: true, words: &[0x03D9_ED13] }, // TR1_Opaque: v_fma_f32 v19, v19, 2.0, 2.0 -> 4.0, 4.0 (window)
+    Code { len: 7168, fnv: 0x1b47_fc62_14f0_1eab, from: 0x1918, to: 0x191c, every_host: true, words: &[0x3ECC_CCCD] }, // TR1_Opaque: history floor 0.25 -> 0.4
+    Code { len: 2304, fnv: 0x6721_298c_9635_0f88, from: 0x150, to: 0x158, every_host: true, words: &[0xD549_0011, 0x0205_1902] }, // BilateralBlur: v_and_b32 v2, 0x7f, v2 -> v_bfe_i32 v17, v2, 12, 1
+    Code { len: 2304, fnv: 0x6721_298c_9635_0f88, from: 0x1f0, to: 0x1f4, every_host: true, words: &[0x0618_18F7] }, // BilateralBlur: v_add_f32 v12, -2.0, v12 -> -4.0 (taps)
+    Code { len: 2304, fnv: 0x6721_298c_9635_0f88, from: 0x1f8, to: 0x1fc, every_host: true, words: &[0x03DA_050C] }, // BilateralBlur: v_fma_f32 v2, v12, v2, 2.0 -> 4.0 (taps)
+    Code { len: 2304, fnv: 0x6721_298c_9635_0f88, from: 0x1e4, to: 0x1e8, every_host: true, words: &[0x3422_2297] }, // BilateralBlur: v_nop -> v_lshlrev_b32 v17, 23, v17 (0 or 0xff800000)
+    Code { len: 2304, fnv: 0x6721_298c_9635_0f88, from: 0x34c, to: 0x354, every_host: true, words: &[0x4A22_22F2, 0x0E12_223B] }, // BilateralBlur: v_mul_legacy_f32 v9, s59, 0.5 -> v_add_nc_u32 v17, 1.0, v17 (1.0 or 0.5); v_mul_legacy_f32 v9, s59, v17
+    Code { len: 2368, fnv: 0x0f34_486e_de7f_43af, from: 0x204, to: 0x208, every_host: true, words: &[0x0618_18F7] }, // BilateralBlurAndUpdateHistory: v_add_f32 v12, -2.0, v12 -> -4.0 (taps)
+    Code { len: 2368, fnv: 0x0f34_486e_de7f_43af, from: 0x20c, to: 0x210, every_host: true, words: &[0x03DA_050C] }, // BilateralBlurAndUpdateHistory: v_fma_f32 v2, v12, v2, 2.0 -> 4.0 (taps)
+    Code { len: 5504, fnv: 0x5760_82ff_a6c8_171c, from: 0x6d8, to: 0x6dc, every_host: true, words: &[0x0001_EE00] }, // SpatialFilter_Std: v_add_f32 v41, s0, -2.0 -> -4.0 (taps)
+    Code { len: 5504, fnv: 0x5760_82ff_a6c8_171c, from: 0x6ec, to: 0x6f0, every_host: true, words: &[0x03DA_3F29] }, // SpatialFilter_Std: v_fma 2.0 -> 4.0 (taps)
+    Code { len: 14336, fnv: 0x0af3_8db4_05c5_9ec3, from: 0x2614, to: 0x2618, every_host: true, words: &[0x0001_EE00] }, // SpatialFilter: v_add_f32 s0, -2.0 -> -4.0 (taps)
+    Code { len: 14336, fnv: 0x0af3_8db4_05c5_9ec3, from: 0x2650, to: 0x2654, every_host: true, words: &[0x03DA_2517] }, // SpatialFilter: v_fma 2.0 -> 4.0 (taps)
 ]
 }

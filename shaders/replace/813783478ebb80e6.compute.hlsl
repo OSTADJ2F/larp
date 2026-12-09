@@ -9555,7 +9555,7 @@ void comp_main()
                                     precise float _26286 = 0.5f + asfloat(_26247);
                                     uint _26291 = (_312 ? false : (_314 ? false : (_316 ? false : (_317 ? false : _25562)))) ? ((_312 ? false : (_314 ? false : (_316 ? false : (_317 ? false : (_13214 && (0u != _992)))))) ? _26270 : _25561) : _26270;
                                     uint _26292 = uint(_26286);
-                                    float _26301 = (((1073741824u | _26291) & 2147483647u) == 0u) ? asfloat(1073741824u & _26291) : max(2.0f, asfloat(_26291));
+                                    float _26301 = (((1073741824u | _26291) & 2147483647u) == 0u) ? asfloat(1073741824u & _26291) : max(LARP_SUN_SPATIAL_FLOOR, asfloat(_26291)) /* larp: spatial radius floor (console 2.0) */;
                                     precise float _26304 = _26284 * _26301;
                                     uint _26310 = WaveReadLaneFirst(asuint(((_26284 == 0.0f) || (_26301 == 0.0f)) ? 0.0f : _26304));
                                     uint _26333 = (_312 ? false : (_314 ? false : (_316 ? false : (_317 ? false : (0.000244140625f <= asfloat(_26248)))))) ? _26248 : 0u;
@@ -17398,7 +17398,7 @@ void comp_main()
                                     precise float _52006 = 0.5f + asfloat(_51968);
                                     uint _52011 = (_312 ? false : (_314 ? false : (_316 ? false : (_317 ? false : _51288)))) ? ((_312 ? false : (_314 ? false : (_316 ? false : (_317 ? false : (_38947 && (0u != _26910)))))) ? _51990 : _51287) : _51990;
                                     uint _52012 = uint(_52006);
-                                    float _52020 = (((1073741824u | _52011) & 2147483647u) == 0u) ? asfloat(1073741824u & _52011) : max(2.0f, asfloat(_52011));
+                                    float _52020 = (((1073741824u | _52011) & 2147483647u) == 0u) ? asfloat(1073741824u & _52011) : max(LARP_SUN_SPATIAL_FLOOR, asfloat(_52011)) /* larp: spatial radius floor (console 2.0) */;
                                     precise float _52023 = _52004 * _52020;
                                     uint _52029 = WaveReadLaneFirst(asuint(((_52004 == 0.0f) || (_52020 == 0.0f)) ? 0.0f : _52023));
                                     uint _52050 = (_312 ? false : (_314 ? false : (_316 ? false : (_317 ? false : (0.000244140625f <= asfloat(_51969)))))) ? _51969 : 0u;
@@ -25223,7 +25223,7 @@ void comp_main()
                                 precise float _77668 = 1.0f / ((((_77650 | 1065353216u) & 2147483647u) == 0u) ? asfloat(_77650 & 1065353216u) : max(_77649, 1.0f));
                                 uint _77673 = (_312 ? false : (_314 ? false : (_316 ? false : (_317 ? false : _76954)))) ? ((_312 ? false : (_314 ? false : (_316 ? false : (_317 ? false : (_64631 && (0u != _52579)))))) ? _77654 : _76953) : _77654;
                                 precise float _77675 = 0.5f + asfloat(_77633);
-                                float _77683 = (((1073741824u | _77673) & 2147483647u) == 0u) ? asfloat(1073741824u & _77673) : max(2.0f, asfloat(_77673));
+                                float _77683 = (((1073741824u | _77673) & 2147483647u) == 0u) ? asfloat(1073741824u & _77673) : max(LARP_SUN_SPATIAL_FLOOR, asfloat(_77673)) /* larp: spatial radius floor (console 2.0) */;
                                 uint _77684 = uint(_77675);
                                 precise float _77685 = _77668 * _77683;
                                 uint _77693 = WaveReadLaneFirst(asuint(((_77668 == 0.0f) || (_77683 == 0.0f)) ? 0.0f : _77685));

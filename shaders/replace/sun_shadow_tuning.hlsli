@@ -30,6 +30,16 @@
 #define LARP_SUN_MOVING_CAP 2.0f
 #endif
 
+// The radius the temporal pass hands its spatial pass (CS_DenoiseSpatial) for a wave of 16x8 pixels:
+// max(floor, the penumbra's width) over the shortest history in the wave, so a pixel just past a
+// disocclusion or a moving caster (history 0 or 1) gets the widest blur. On the console the floor is
+// 2 pixels, which leaves a pixel with one fresh ray (an on/off sample) nearly alone; here it is
+// LARP_SUN_SPATIAL_FLOOR. Waves with a full history divide it by their history (up to 15), so still
+// shadows keep their contact detail.
+#ifndef LARP_SUN_SPATIAL_FLOOR
+#define LARP_SUN_SPATIAL_FLOOR 4.0f
+#endif
+
 // Whether a hit of this thread's rays lay on a caster that moved past the console's threshold.
 static bool larp_sun_moving = false;
 
