@@ -750,5 +750,130 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             // 1d8 s_nop 0
         ],
     },
+    // The diffuse GI's history, retuned (indirect_diffuse_lighting): each entry swaps one
+    // literal of the console's code, the instruction left as it is, so the program translates as
+    // before but for that value. Why each: the GI boils on foliage, whose depth and normals change
+    // from frame to frame (wind, alpha test, the camera's jitter), and these tests then throw the
+    // history away or clamp it to the frame's own noise.
+    // - CS_TemporalResolve (the GI's last temporal pass): history is clamped to the 3x3 min/max of
+    //   this frame with a strength of sat(8 |dz|/z), so 12.5% of depth change clamps fully; the
+    //   gain becomes 2 (full at 50%).
+    // - CS_SVGF_Temporal (the per-pixel rays' SVGF): a history tap is dropped past |dz|/z 0.125,
+    //   now 0.2; the colour's blend floor 0.075 (about 13 frames) becomes 0.05 (about 20).
+    // - CS_ScreenProbes_TemporalResolve, all six: a history probe whose normal is more than 41
+    //   degrees off (N.N < 0.75) is dropped; now 60 degrees (0.5).
+    // - CS_FinalGather, all sixteen: a probe's weight at a pixel is exp2(-500000 (d/z)^2) for its
+    //   plane's distance d from the pixel, half at 0.14% of the depth; the gain becomes -50000
+    //   (half at 0.45%), so a pixel of a leaf can take the probes of the leaves beside it.
+    // Every entry is the instruction's literal dword (`from`), the old value in the comment.
+    // CS_TemporalResolve_67f9cf5d: clamp gain on |dz|/z 8.0 -> 2.0
+    Code { len: 1600, fnv: 0xbbcb_916d_8c75_ed19, from: 0x3e4, to: 0x3e8, every_host: true, words: &[0x4000_0000] }, // 0x41000000 at 0x3e4
+    // CS_SVGF_Temporal_d8e91d7c: colour blend floor 0.075 -> 0.05; history tap rejected past |dz|/z 0.125 -> 0.2
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0x45c, to: 0x460, every_host: true, words: &[0x3E4C_CCCD] }, // 0x3e000000 at 0x45c
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0x4b4, to: 0x4b8, every_host: true, words: &[0x3E4C_CCCD] }, // 0x3e000000 at 0x4b4
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0x674, to: 0x678, every_host: true, words: &[0x3E4C_CCCD] }, // 0x3e000000 at 0x674
+    Code { len: 5696, fnv: 0xf47f_4eff_ff1b_21c5, from: 0x794, to: 0x798, every_host: true, words: &[0x3D4C_CCCD] }, // 0x3d99999a at 0x794
+    // CS_ScreenProbes_TemporalResolve_757be8ff: history probe rejected below N.N 0.75 -> 0.5
+    Code { len: 10624, fnv: 0xa2cc_d477_f5b6_b3e5, from: 0x10f8, to: 0x10fc, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x10f8
+    Code { len: 10624, fnv: 0xa2cc_d477_f5b6_b3e5, from: 0x1290, to: 0x1294, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x1290
+    Code { len: 10624, fnv: 0xa2cc_d477_f5b6_b3e5, from: 0x142c, to: 0x1430, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x142c
+    Code { len: 10624, fnv: 0xa2cc_d477_f5b6_b3e5, from: 0x15b8, to: 0x15bc, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x15b8
+    // CS_ScreenProbes_TemporalResolve_CB_ReflectiveCaustics_a1c765aa: history probe rejected below N.N 0.75 -> 0.5
+    Code { len: 22144, fnv: 0xfbbd_54a6_8789_bfa1, from: 0x2394, to: 0x2398, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x2394
+    Code { len: 22144, fnv: 0xfbbd_54a6_8789_bfa1, from: 0x2538, to: 0x253c, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x2538
+    Code { len: 22144, fnv: 0xfbbd_54a6_8789_bfa1, from: 0x26e0, to: 0x26e4, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x26e0
+    Code { len: 22144, fnv: 0xfbbd_54a6_8789_bfa1, from: 0x2878, to: 0x287c, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x2878
+    Code { len: 22144, fnv: 0xfbbd_54a6_8789_bfa1, from: 0x3ff0, to: 0x3ff4, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x3ff0
+    Code { len: 22144, fnv: 0xfbbd_54a6_8789_bfa1, from: 0x4194, to: 0x4198, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x4194
+    Code { len: 22144, fnv: 0xfbbd_54a6_8789_bfa1, from: 0x433c, to: 0x4340, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x433c
+    Code { len: 22144, fnv: 0xfbbd_54a6_8789_bfa1, from: 0x44d4, to: 0x44d8, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x44d4
+    // CS_ScreenProbes_TemporalResolve_CB_a1c765aa: history probe rejected below N.N 0.75 -> 0.5
+    Code { len: 21696, fnv: 0x289a_67b0_863d_ef9f, from: 0x23a0, to: 0x23a4, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x23a0
+    Code { len: 21696, fnv: 0x289a_67b0_863d_ef9f, from: 0x2544, to: 0x2548, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x2544
+    Code { len: 21696, fnv: 0x289a_67b0_863d_ef9f, from: 0x26ec, to: 0x26f0, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x26ec
+    Code { len: 21696, fnv: 0x289a_67b0_863d_ef9f, from: 0x2884, to: 0x2888, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x2884
+    Code { len: 21696, fnv: 0x289a_67b0_863d_ef9f, from: 0x3e34, to: 0x3e38, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x3e34
+    Code { len: 21696, fnv: 0x289a_67b0_863d_ef9f, from: 0x3fd8, to: 0x3fdc, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x3fd8
+    Code { len: 21696, fnv: 0x289a_67b0_863d_ef9f, from: 0x4180, to: 0x4184, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x4180
+    Code { len: 21696, fnv: 0x289a_67b0_863d_ef9f, from: 0x4318, to: 0x431c, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x4318
+    // CS_ScreenProbes_TemporalResolve_ReflectiveCaustics_757be8ff: history probe rejected below N.N 0.75 -> 0.5
+    Code { len: 11072, fnv: 0xc542_ef8b_020c_5b35, from: 0x1108, to: 0x110c, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x1108
+    Code { len: 11072, fnv: 0xc542_ef8b_020c_5b35, from: 0x12a0, to: 0x12a4, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x12a0
+    Code { len: 11072, fnv: 0xc542_ef8b_020c_5b35, from: 0x143c, to: 0x1440, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x143c
+    Code { len: 11072, fnv: 0xc542_ef8b_020c_5b35, from: 0x15c8, to: 0x15cc, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x15c8
+    // CS_ScreenProbes_TemporalResolve_ReflectiveCaustics_a911b49c: history probe rejected below N.N 0.75 -> 0.5
+    Code { len: 7808, fnv: 0xe36f_ad00_adf6_e332, from: 0x840, to: 0x844, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x840
+    Code { len: 7808, fnv: 0xe36f_ad00_adf6_e332, from: 0x9d8, to: 0x9dc, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x9d8
+    Code { len: 7808, fnv: 0xe36f_ad00_adf6_e332, from: 0xb74, to: 0xb78, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0xb74
+    Code { len: 7808, fnv: 0xe36f_ad00_adf6_e332, from: 0xd00, to: 0xd04, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0xd00
+    // CS_ScreenProbes_TemporalResolve_a911b49c: history probe rejected below N.N 0.75 -> 0.5
+    Code { len: 7424, fnv: 0xbe04_c28d_41a2_53f7, from: 0x830, to: 0x834, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x830
+    Code { len: 7424, fnv: 0xbe04_c28d_41a2_53f7, from: 0x9c8, to: 0x9cc, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0x9c8
+    Code { len: 7424, fnv: 0xbe04_c28d_41a2_53f7, from: 0xb64, to: 0xb68, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0xb64
+    Code { len: 7424, fnv: 0xbe04_c28d_41a2_53f7, from: 0xcf0, to: 0xcf4, every_host: true, words: &[0x3F00_0000] }, // 0x3f400000 at 0xcf0
+    // CS_FinalGather_0_0_0_0_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 9408, fnv: 0x3a7a_fca8_97b3_ba01, from: 0x9dc, to: 0x9e0, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x9dc
+    Code { len: 9408, fnv: 0x3a7a_fca8_97b3_ba01, from: 0xd98, to: 0xd9c, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0xd98
+    Code { len: 9408, fnv: 0x3a7a_fca8_97b3_ba01, from: 0x1110, to: 0x1114, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1110
+    // CS_FinalGather_0_0_0_1_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 10560, fnv: 0x2784_f783_1c5d_dadc, from: 0x9c8, to: 0x9cc, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x9c8
+    Code { len: 10560, fnv: 0x2784_f783_1c5d_dadc, from: 0xd80, to: 0xd84, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0xd80
+    Code { len: 10560, fnv: 0x2784_f783_1c5d_dadc, from: 0x10f4, to: 0x10f8, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x10f4
+    // CS_FinalGather_0_0_1_0_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 9728, fnv: 0xae9b_cf4b_8b28_dfc4, from: 0x9e8, to: 0x9ec, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x9e8
+    Code { len: 9728, fnv: 0xae9b_cf4b_8b28_dfc4, from: 0xda0, to: 0xda4, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0xda0
+    Code { len: 9728, fnv: 0xae9b_cf4b_8b28_dfc4, from: 0x1114, to: 0x1118, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1114
+    // CS_FinalGather_0_0_1_1_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 10944, fnv: 0xc870_ff92_13cb_75e1, from: 0x9f0, to: 0x9f4, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x9f0
+    Code { len: 10944, fnv: 0xc870_ff92_13cb_75e1, from: 0xda8, to: 0xdac, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0xda8
+    Code { len: 10944, fnv: 0xc870_ff92_13cb_75e1, from: 0x111c, to: 0x1120, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x111c
+    // CS_FinalGather_0_1_0_0_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 10496, fnv: 0xfc9b_b845_c03e_e037, from: 0x9e8, to: 0x9ec, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x9e8
+    Code { len: 10496, fnv: 0xfc9b_b845_c03e_e037, from: 0xda0, to: 0xda4, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0xda0
+    Code { len: 10496, fnv: 0xfc9b_b845_c03e_e037, from: 0x1114, to: 0x1118, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1114
+    // CS_FinalGather_0_1_0_1_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 11712, fnv: 0xee5b_259c_b04f_ddfb, from: 0x9d0, to: 0x9d4, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x9d0
+    Code { len: 11712, fnv: 0xee5b_259c_b04f_ddfb, from: 0xd88, to: 0xd8c, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0xd88
+    Code { len: 11712, fnv: 0xee5b_259c_b04f_ddfb, from: 0x10fc, to: 0x1100, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x10fc
+    // CS_FinalGather_0_1_1_0_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 10816, fnv: 0x638b_dce2_5f48_23f6, from: 0x9f0, to: 0x9f4, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x9f0
+    Code { len: 10816, fnv: 0x638b_dce2_5f48_23f6, from: 0xda8, to: 0xdac, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0xda8
+    Code { len: 10816, fnv: 0x638b_dce2_5f48_23f6, from: 0x1120, to: 0x1124, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1120
+    // CS_FinalGather_0_1_1_1_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 12032, fnv: 0xa1ab_917d_7c8f_ea9b, from: 0x9f8, to: 0x9fc, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x9f8
+    Code { len: 12032, fnv: 0xa1ab_917d_7c8f_ea9b, from: 0xdb4, to: 0xdb8, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0xdb4
+    Code { len: 12032, fnv: 0xa1ab_917d_7c8f_ea9b, from: 0x112c, to: 0x1130, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x112c
+    // CS_FinalGather_1_0_0_0_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 12480, fnv: 0x27ae_f426_e2d8_0ded, from: 0x1360, to: 0x1364, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1360
+    Code { len: 12480, fnv: 0x27ae_f426_e2d8_0ded, from: 0x1718, to: 0x171c, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1718
+    Code { len: 12480, fnv: 0x27ae_f426_e2d8_0ded, from: 0x1a8c, to: 0x1a90, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1a8c
+    // CS_FinalGather_1_0_0_1_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 13696, fnv: 0x6df8_2ad8_d58c_436a, from: 0x1384, to: 0x1388, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1384
+    Code { len: 13696, fnv: 0x6df8_2ad8_d58c_436a, from: 0x1748, to: 0x174c, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1748
+    Code { len: 13696, fnv: 0x6df8_2ad8_d58c_436a, from: 0x1ac0, to: 0x1ac4, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1ac0
+    // CS_FinalGather_1_0_1_0_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 12864, fnv: 0x525c_8959_51c1_ad5f, from: 0x138c, to: 0x1390, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x138c
+    Code { len: 12864, fnv: 0x525c_8959_51c1_ad5f, from: 0x174c, to: 0x1750, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x174c
+    Code { len: 12864, fnv: 0x525c_8959_51c1_ad5f, from: 0x1ac4, to: 0x1ac8, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1ac4
+    // CS_FinalGather_1_0_1_1_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 14016, fnv: 0x96d4_7afe_5173_6b23, from: 0x1378, to: 0x137c, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1378
+    Code { len: 14016, fnv: 0x96d4_7afe_5173_6b23, from: 0x1730, to: 0x1734, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1730
+    Code { len: 14016, fnv: 0x96d4_7afe_5173_6b23, from: 0x1aa8, to: 0x1aac, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1aa8
+    // CS_FinalGather_1_1_0_0_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 13888, fnv: 0xddb4_18e1_38bb_adfb, from: 0x1404, to: 0x1408, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1404
+    Code { len: 13888, fnv: 0xddb4_18e1_38bb_adfb, from: 0x17c8, to: 0x17cc, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x17c8
+    Code { len: 13888, fnv: 0xddb4_18e1_38bb_adfb, from: 0x1b40, to: 0x1b44, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1b40
+    // CS_FinalGather_1_1_0_1_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 15040, fnv: 0xcb34_1252_a146_2e36, from: 0x1400, to: 0x1404, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1400
+    Code { len: 15040, fnv: 0xcb34_1252_a146_2e36, from: 0x17b8, to: 0x17bc, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x17b8
+    Code { len: 15040, fnv: 0xcb34_1252_a146_2e36, from: 0x1b30, to: 0x1b34, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1b30
+    // CS_FinalGather_1_1_1_0_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 14208, fnv: 0x7afd_b391_ad4c_18ce, from: 0x1420, to: 0x1424, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1420
+    Code { len: 14208, fnv: 0x7afd_b391_ad4c_18ce, from: 0x17d8, to: 0x17dc, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x17d8
+    Code { len: 14208, fnv: 0x7afd_b391_ad4c_18ce, from: 0x1b50, to: 0x1b54, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1b50
+    // CS_FinalGather_1_1_1_1_a1d0fa7d: plane-distance gain -500000 -> -50000
+    Code { len: 15360, fnv: 0x8512_46f2_3c76_9329, from: 0x1408, to: 0x140c, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1408
+    Code { len: 15360, fnv: 0x8512_46f2_3c76_9329, from: 0x17c0, to: 0x17c4, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x17c0
+    Code { len: 15360, fnv: 0x8512_46f2_3c76_9329, from: 0x1b38, to: 0x1b3c, every_host: true, words: &[0xC743_5000] }, // 0xc8f42400 at 0x1b38
 ]
 }
