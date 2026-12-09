@@ -47,13 +47,12 @@
 //! 5 % off the pixel's, the nearest by depth), as a distance (its absolute
 //! value; 0 where there is none), 65504 for the sky.
 //!
-//! A copy stamped up to two frames off the upscaler's is the frame's
-//! ([`Stamps`], [`OFF_CLOCK`]); one further off never: a frame with no
-//! G-buffer of its own (a menu, the pause map, a video) has no guides, and
-//! Ray Reconstruction gives way to Super Resolution. A narrower reach took
-//! single frames recorded across the clock for such frames, and each cost
-//! two features made (Super Resolution's, then Ray Reconstruction's again)
-//! and two history resets.
+//! A copy is the frame's until [`DRY_MOST`] upscaler dispatches in a row
+//! were recorded with none between them ([`Recency`]); after that, a frame
+//! has no G-buffer of its own (a menu, the pause map, a video), no guides,
+//! and Ray Reconstruction gives way to Super Resolution. The render frame
+//! clock could not tell such a frame from one recorded late, and each
+//! cost two features made and two history resets.
 //!
 //! Some materials keep other data in GB2.gb (eyes: a vector) and the
 //! guides read it as F0 all the same: their specular albedo is off.
@@ -173,63 +172,81 @@ fn typed_load(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
         && support.Support2.0 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD.0 != 0
 }
 
-/// What a G-buffer copy is for an upscaler dispatch of a render frame.
+/// What a copy is for an upscaler dispatch ([`Recency`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Take {
-    /// Stamped with this frame.
+    /// Recorded since the last upscaler dispatch.
     Fresh,
-    /// Stamped within [`OFF_CLOCK`] frames of it: recorded across the
-    /// clock's turns (the card's order still makes it the frame's).
+    /// Recorded before it, with fewer than [`DRY_MOST`] upscaler dispatches
+    /// since: the title records a frame's lists on several threads across
+    /// the frame's start, so a dispatch may be recorded ahead of its frame's
+    /// copy (the card's order still makes the one copy the frame's).
     Late,
+    /// None yet, or [`DRY_MOST`] upscaler dispatches in a row had none: a
+    /// frame with no G-buffer of its own (a menu, the pause map, a video).
     None,
 }
 
-/// How many render frames a copy's stamp may be off the upscaler's and
-/// still be the frame's: the title records a frame's lists across the
-/// clock's turns (seen: one behind in most frames, now and then two
-/// behind or one ahead). A copy further off is a frame with no G-buffer
-/// of its own (a menu, the pause map, a video), which has no guides; a
-/// longer reach would hand such frames the last scene's for longer.
-const OFF_CLOCK: u64 = 2;
+/// Upscaler dispatches in a row with no copy recorded between them, from
+/// which on a copy is not the frame's. Recording order, not the render
+/// frame clock: the clock was seen three and more frames off a copy's
+/// frame, so a stamp could not tell a frame with no G-buffer from one
+/// recorded late, and each such frame cost two features made (Super
+/// Resolution's for it, Ray Reconstruction's again) and two history resets.
+const DRY_MOST: u32 = 3;
 
-/// The render frame the last copy was made in.
+/// How many upscaler dispatches were recorded since the last copy.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Recency {
+    since: u32,
+}
+
+/// No copy recorded yet.
+const NEVER: u32 = u32::MAX;
+
+impl Default for Recency {
+    fn default() -> Self {
+        Recency { since: NEVER }
+    }
+}
+
+impl Recency {
+    /// A copy was recorded.
+    pub(crate) fn copied(&mut self) {
+        self.since = 0;
+    }
+
+    /// What the copy is for the upscaler dispatch being recorded.
+    pub(crate) fn take(&mut self) -> Take {
+        let since = self.since;
+        if since == NEVER {
+            return Take::None;
+        }
+        self.since = since.saturating_add(1).min(NEVER - 1);
+        match since {
+            0 => Take::Fresh,
+            s if s < DRY_MOST => Take::Late,
+            _ => Take::None,
+        }
+    }
+}
+
+/// The render frame the last copy was made in: which spatial filter of a
+/// frame is its first ([`takes_writer`]).
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Stamps {
     anchor: Option<u64>,
 }
 
 impl Stamps {
-    /// The G-buffer was copied in frame `frame`.
+    /// The copy was made in frame `frame`.
     pub(crate) fn anchored(&mut self, frame: u64) {
         self.anchor = Some(frame);
-    }
-
-    fn peek(&self, now: u64) -> Take {
-        match self.anchor {
-            // No frame clock: nothing tells a copy's frame.
-            _ if now == 0 => Take::None,
-            Some(a) if a == now => Take::Fresh,
-            // One ahead at most: the clock turns before the next frame's
-            // copy is recorded, not two frames on.
-            Some(a) if a <= now + 1 && a + OFF_CLOCK >= now => Take::Late,
-            _ => Take::None,
-        }
     }
 
     /// Whether a copy was made in frame `now` already.
     pub(crate) fn stamped(&self, now: u64) -> bool {
         self.anchor == Some(now)
-    }
-
-    /// Whether frame `now` has a copy to use.
-    #[cfg(test)]
-    pub(crate) fn seen(&self, now: u64) -> bool {
-        self.peek(now) != Take::None
-    }
-
-    /// The copy for frame `now`.
-    pub(crate) fn take(&self, now: u64) -> Take {
-        self.peek(now)
     }
 }
 
@@ -288,22 +305,28 @@ struct CopySet {
 }
 
 struct Anchor {
-    stamps: Stamps,
+    recency: Recency,
     copies: Option<CopySet>,
 }
 
-static ANCHOR_STATE: Mutex<Anchor> = Mutex::new(Anchor { stamps: Stamps { anchor: None }, copies: None });
+static ANCHOR_STATE: Mutex<Anchor> = Mutex::new(Anchor { recency: Recency { since: NEVER }, copies: None });
 
-/// The copy of the reflections' hit distance, stamped as the G-buffer's,
-/// and the title's texture its last frame's copies were taken from.
+/// The copy of the reflections' hit distance, how recent it is (as the
+/// G-buffer's), the render frame it was made in and the title's texture
+/// it was taken from (which writer of a frame is taken, [`takes_writer`]).
 struct HitCopies {
+    recency: Recency,
     stamps: Stamps,
     copy: Option<(ID3D12Resource, Key)>,
     source: usize,
 }
 
-static HIT_STATE: Mutex<HitCopies> =
-    Mutex::new(HitCopies { stamps: Stamps { anchor: None }, copy: None, source: 0 });
+static HIT_STATE: Mutex<HitCopies> = Mutex::new(HitCopies {
+    recency: Recency { since: NEVER },
+    stamps: Stamps { anchor: None },
+    copy: None,
+    source: 0,
+});
 
 /// Why the guides were given up for the run.
 static GIVEN_UP: OnceLock<String> = OnceLock::new();
@@ -450,7 +473,6 @@ pub(crate) fn at_anchor(list: &HostList, state: &mut crate::draw::State, views: 
     };
     let [Some(h0), Some(h1), Some(h2)] = hosts else { return };
     let Some(host) = crate::host::host() else { return };
-    let now = crate::dlss::render_frame();
     let mut anchor = held(&ANCHOR_STATE);
     let sources = [&h0.texture, &h1.texture, &h2.texture];
     let Some(copies) = copy_set(&host.device, &sources, anchor.copies.as_ref()) else { return };
@@ -507,7 +529,7 @@ pub(crate) fn at_anchor(list: &HostList, state: &mut crate::draw::State, views: 
     // The title's host textures outlive a release of theirs until the list has run.
     list.hold(Box::new([h0, h1, h2]));
     state.after_foreign(list);
-    anchor.stamps.anchored(now);
+    anchor.recency.copied();
     COPIED.fetch_add(1, Relaxed);
 }
 
@@ -642,6 +664,7 @@ pub(crate) fn after_hit_writer(list: &HostList, state: &mut crate::draw::State, 
     state.after_foreign(list);
     hit.source = source;
     hit.stamps.anchored(now);
+    hit.recency.copied();
     HIT_COPIED.fetch_add(1, Relaxed);
 }
 
@@ -984,26 +1007,32 @@ pub(crate) fn record(
     if GIVEN_UP.get().is_some() {
         return None;
     }
-    let now = crate::dlss::render_frame();
+    // The frame's hit distance, as its G-buffer's copy (both counted at
+    // every upscaler dispatch).
+    let hit = {
+        let mut hit = held(&HIT_STATE);
+        match hit.recency.take() {
+            Take::None => None,
+            Take::Fresh | Take::Late => hit.copy.as_ref().map(|(t, _)| t.clone()),
+        }
+    };
     let (copies, late) = {
-        let anchor = held(&ANCHOR_STATE);
-        let late = match anchor.stamps.take(now) {
+        let mut anchor = held(&ANCHOR_STATE);
+        let late = match anchor.recency.take() {
             Take::None => return None,
             Take::Late => true,
             Take::Fresh => false,
         };
         (anchor.copies.clone()?, late)
     };
-    // The frame's hit distance, as its G-buffer's copy.
-    let hit = {
-        let hit = held(&HIT_STATE);
-        match hit.stamps.take(now) {
-            Take::None => None,
-            Take::Fresh | Take::Late => hit.copy.as_ref().map(|(t, _)| t.clone()),
-        }
-    };
     // SAFETY: the host texture of the dispatch's depth, alive through this call.
-    let depth = unsafe { ID3D12Resource::from_raw_borrowed(&depth) }?;
+    let Some(depth) = (unsafe { ID3D12Resource::from_raw_borrowed(&depth) }) else {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!("Ray Reconstruction: an upscaler dispatch without a depth texture has no guides (said once)");
+        }
+        return None;
+    };
     let host = crate::host::host()?;
     let pass = pass(&host.device)?;
     let pipeline = pass.pipeline(&host.device)?;
@@ -1086,7 +1115,7 @@ pub(crate) fn record(
 #[cfg(test)]
 mod tests {
     use super::{
-        Constants, Stamps, Take, anchor_entries, gbuffer_view, hit_region, hit_texture_fits, hit_view_format, hit_writer,
+        Constants, Recency, Stamps, Take, anchor_entries, gbuffer_view, hit_region, hit_texture_fits, hit_view_format, hit_writer,
         takes_writer,
     };
 
@@ -1177,47 +1206,39 @@ mod tests {
     }
 
     #[test]
-    fn this_frames_guides_are_fresh() {
-        let mut s = Stamps::default();
-        s.anchored(7);
-        assert!(s.seen(7));
-        assert_eq!(s.take(7), Take::Fresh);
-        assert_eq!(s.take(7), Take::Fresh);
+    fn a_copy_recorded_since_the_last_upscaler_dispatch_is_fresh() {
+        let mut r = Recency::default();
+        r.copied();
+        assert_eq!(r.take(), Take::Fresh);
+        r.copied();
+        assert_eq!(r.take(), Take::Fresh);
     }
 
     #[test]
-    fn guides_stamped_up_to_two_frames_off_the_clock_are_used() {
-        // The title records a frame's lists across the clock's turns: the
-        // copy's stamp is one or two behind the upscaler's, or one ahead,
-        // and the card's order still makes the one copy the frame's. Each
-        // such frame takes it, as often as it comes.
-        let mut s = Stamps::default();
-        s.anchored(7);
-        assert!(s.seen(8));
-        assert_eq!(s.take(8), Take::Late);
-        assert_eq!(s.take(8), Take::Late);
-        assert_eq!(s.take(9), Take::Late);
-        s.anchored(9);
-        assert_eq!(s.take(8), Take::Late);
-        assert_eq!(s.take(11), Take::Late);
+    fn a_copy_is_the_frames_until_three_upscaler_dispatches_had_none() {
+        // The title records a frame's lists on several threads across the
+        // frame's start: an upscaler dispatch may be recorded before its
+        // frame's copy, or two in a row with no copy between them; the
+        // card's order still makes the one copy the frame's.
+        let mut r = Recency::default();
+        r.copied();
+        assert_eq!(r.take(), Take::Fresh);
+        assert_eq!(r.take(), Take::Late);
+        assert_eq!(r.take(), Take::Late);
+        // Three in a row with none: a frame with no G-buffer (a menu).
+        assert_eq!(r.take(), Take::None);
+        assert_eq!(r.take(), Take::None);
+        // Copies again: the next is the frame's.
+        r.copied();
+        r.copied();
+        assert_eq!(r.take(), Take::Fresh);
     }
 
     #[test]
-    fn a_frame_without_its_guides_falls_back() {
-        let mut s = Stamps::default();
-        assert!(!s.seen(1));
-        assert_eq!(s.take(1), Take::None);
-        // Three frames with no copy (a menu): none.
-        s.anchored(3);
-        assert!(!s.seen(6));
-        assert_eq!(s.take(6), Take::None);
-        // Two ahead of the clock: none.
-        assert_eq!(s.take(1), Take::None);
-        // No frame clock (the hook missing): never.
-        let mut s = Stamps::default();
-        s.anchored(0);
-        assert!(!s.seen(0));
-        assert_eq!(s.take(0), Take::None);
+    fn no_copy_yet_is_none() {
+        let mut r = Recency::default();
+        assert_eq!(r.take(), Take::None);
+        assert_eq!(r.take(), Take::None);
     }
 
     #[test]
