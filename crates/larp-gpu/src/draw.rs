@@ -3391,6 +3391,11 @@ impl State {
             // The title may release the pipeline before it submits the list.
             list.keep(&p.pso);
             list.keep(&p.root);
+            // Where the depth of field's draws stand (`crate::dof`), said once.
+            if let Some(pixel) = p.stages.get(1).filter(|_| !compute) {
+                let extent = self.viewports.first().map(|v| [v.Width as u32, v.Height as u32]);
+                crate::dof::ran(&pixel.shader.hash, list.id(), extent, "draw");
+            }
         }
         for stage in &p.stages {
             let t = stage.translated();
@@ -4319,6 +4324,12 @@ impl State {
         }
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
+        // Where the depth of field's dispatches stand (`crate::dof`), said once.
+        if let Some(stage) = p.stages.first() {
+            let group = stage.translated().threads.unwrap_or([1, 1, 1]);
+            let extent = [x.saturating_mul(group[0]), y.saturating_mul(group[1])];
+            crate::dof::ran(&stage.shader.hash, list.id(), Some(extent), "dispatch");
+        }
         #[cfg(feature = "diagnostics")]
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();
@@ -7142,6 +7153,11 @@ impl State {
         self.cells_after(list, cells);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
+        if kind == DISPATCH
+            && let Some(stage) = p.stages.first()
+        {
+            crate::dof::ran(&stage.shader.hash, list.id(), None, "indirect dispatch");
+        }
         // The reflections' spatial filter may run over a list of tiles
         // (`crate::dlssrr`): its hit distance behind it, as at a dispatch.
         if kind == DISPATCH && crate::dlssrr::armed() {

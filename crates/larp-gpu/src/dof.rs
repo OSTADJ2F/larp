@@ -148,9 +148,65 @@ pub fn program(hash: &str) -> Option<&'static Program> {
     PROGRAMS.iter().find(|p| p.hash == hash)
 }
 
+/// The passes whose place in the frame says where the effect stands: the
+/// prefilter, the blur and the composite (or what runs in its place).
+fn placed(role: Role) -> bool {
+    matches!(role, Role::Prefilter | Role::Blur | Role::Composite | Role::SkipComposite)
+}
+
+/// Which of [`PROGRAMS`] a program of `hash` (as the layer prints it) is,
+/// if one whose place is watched ([`placed`]).
+fn watched(hash: &str) -> Option<usize> {
+    let hash = hash.get(..16)?;
+    PROGRAMS.iter().position(|p| placed(p.role) && p.hash.eq_ignore_ascii_case(hash))
+}
+
+/// A program of the effect was recorded into host list `list` (its
+/// number) over `extent` (pixels; a dispatch's groups times its group
+/// size, a draw's first viewport; None where not known): said once a
+/// program, with the last DLSS dispatch's render and output sizes and
+/// whether that dispatch was recorded before it in the same list. A pass
+/// at the render size runs before the upscaler, one at the output size
+/// after it. Nothing is changed.
+pub(crate) fn ran(hash: &str, list: u64, extent: Option<[u32; 2]>, how: &str) {
+    let Some(i) = watched(hash) else { return };
+    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let bit = 1u64 << i;
+    if SAID.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit != 0 {
+        return;
+    }
+    let p = &PROGRAMS[i];
+    let upscale = crate::dlss::last_upscale();
+    let size = |s: [u32; 2]| format!("{}x{}", s[0], s[1]);
+    tracing::info!(
+        program = p.name,
+        role = ?p.role,
+        how,
+        extent = %extent.map_or("not known".to_owned(), size),
+        upscaler_render = %upscale.map_or("no DLSS dispatch yet".to_owned(), |u| size(u.0)),
+        upscaler_output = %upscale.map_or("no DLSS dispatch yet".to_owned(), |u| size(u.1)),
+        upscaler_earlier_in_this_list = upscale.is_some_and(|u| u.2 == list),
+        "depth of field: a pass of it was recorded (said once a program)"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_passes_that_place_the_effect_are_known_by_their_hash() {
+        // One bit each in the once-said mask.
+        assert!(PROGRAMS.len() <= 64);
+        let composite = watched("8bdf68156179f2a0").map(|i| PROGRAMS[i].name);
+        assert_eq!(composite, Some("CS_Composite_19260497"));
+        // As the layer prints a program: longer, any case.
+        assert!(watched("0E0A8A266FE79A4A0123").is_some());
+        // The lens, the classing and the aware resolves are not watched.
+        assert_eq!(watched("2bfdc19dc1f25b3a"), None);
+        assert_eq!(watched("83d6b67393c1aa6d"), None);
+        assert_eq!(watched("not a hash"), None);
+    }
 
     #[test]
     fn every_program_is_listed_once_by_a_hash_the_layer_prints() {

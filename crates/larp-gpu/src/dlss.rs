@@ -1844,6 +1844,15 @@ pub(crate) const CARD_UPSCALING: &str = "layer: DLSS upscaling";
 /// `ffxDispatch(context, description)`: on an FSR context the runtime's
 /// dispatch ([`crate::fsr::dispatch`]), else DLSS evaluated where the
 /// title's list stands.
+/// The last DLSS dispatch's render and output sizes and the host list it
+/// was recorded into (`crate::dof`, where the depth of field stands).
+static LAST_UPSCALE: Mutex<Option<([u32; 2], [u32; 2], u64)>> = Mutex::new(None);
+
+/// [`LAST_UPSCALE`].
+pub(crate) fn last_upscale() -> Option<([u32; 2], [u32; 2], u64)> {
+    *LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: evaluate");
     if context.is_null() || desc.is_null() {
@@ -1930,6 +1939,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let (title_depth, title_vectors, title_reset) = (depth, vectors, reset);
     crate::list::with_state(title_list, |list, state| {
         ran = true;
+        *LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()) = Some((render, upscale, list.id()));
         let found = (input(list, color), input(list, depth), input(list, vectors), output(list, out));
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
             SKIPPED.fetch_add(1, Relaxed);
