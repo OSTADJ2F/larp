@@ -7070,6 +7070,11 @@ impl State {
             // scratch buffer, or in the host copy itself.
             (bounded, at)
         };
+        // Ray Reconstruction's G-buffer copy ahead of the bind, as at a
+        // dispatch (the title may classify its materials indirectly).
+        if kind == DISPATCH && crate::dlssrr::armed() {
+            self.ray_reconstruction_anchor(list, p);
+        }
         let ran = match kind {
             DRAW | INDEXED => self.prepare(list, kind == INDEXED),
             MESH => self.prepare_for(list, false, true),
@@ -7135,6 +7140,11 @@ impl State {
         self.cells_after(list, cells);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
+        // The reflections' spatial filter may run over a list of tiles
+        // (`crate::dlssrr`): its hit distance behind it, as at a dispatch.
+        if kind == DISPATCH && crate::dlssrr::armed() {
+            self.ray_reconstruction_hit(list, p);
+        }
         if kind == DISPATCH {
             DISPATCHED.fetch_add(1, Ordering::Relaxed);
         } else {

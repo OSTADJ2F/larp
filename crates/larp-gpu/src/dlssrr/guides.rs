@@ -10,8 +10,19 @@
 //! ours ([`at_anchor`]), and the copies are stamped with the title's render
 //! frame (`crate::dlss::render_frame`). Whether the title writes the targets
 //! again before its upscaler's dispatch is not known, so they are copied
-//! where they are read; the copies come in two sets, one a frame, so that a
-//! frame's copy never overwrites what the frame before still reads.
+//! where they are read.
+//!
+//! There is one copy, which the card's order makes the frame's: a frame's
+//! copy runs before its upscaler (its lighting, which the upscaler follows,
+//! waits for the classing), and the next frame's after it (its G-buffer is
+//! drawn after this frame's upscaler on the graphics queue, and a wait on
+//! another queue waits for all of that). The title records a frame's lists
+//! on several threads while the next frame begins, so the order in which the
+//! copy and the upscaler's dispatch are recorded says nothing of the frame
+//! (the render frame of the copy is one behind the dispatch's in most
+//! frames): a copy chosen by recording order could be a frame's that has
+//! not run yet. The stamps only say whether a copy is recent: a frame with
+//! no G-buffer of its own (a menu) has none after the next.
 //!
 //! # The pass ([`record`])
 //!
@@ -235,22 +246,18 @@ struct CopySet {
 
 struct Anchor {
     stamps: Stamps,
-    /// The set the last copy went to.
-    set: usize,
-    sets: [Option<CopySet>; 2],
+    copies: Option<CopySet>,
 }
 
-static ANCHOR_STATE: Mutex<Anchor> = Mutex::new(Anchor { stamps: Stamps { anchor: None, reused: None }, set: 0, sets: [None, None] });
+static ANCHOR_STATE: Mutex<Anchor> = Mutex::new(Anchor { stamps: Stamps { anchor: None, reused: None }, copies: None });
 
-/// The frame's copy of the reflections' hit distance, as the G-buffer's:
-/// two, one a frame, stamped.
+/// The copy of the reflections' hit distance, stamped as the G-buffer's.
 struct HitCopies {
     stamps: Stamps,
-    set: usize,
-    sets: [Option<(ID3D12Resource, Key)>; 2],
+    copy: Option<(ID3D12Resource, Key)>,
 }
 
-static HIT_STATE: Mutex<HitCopies> = Mutex::new(HitCopies { stamps: Stamps { anchor: None, reused: None }, set: 0, sets: [None, None] });
+static HIT_STATE: Mutex<HitCopies> = Mutex::new(HitCopies { stamps: Stamps { anchor: None, reused: None }, copy: None });
 
 /// Why the guides were given up for the run.
 static GIVEN_UP: OnceLock<String> = OnceLock::new();
@@ -363,10 +370,10 @@ fn texture_of(view: Option<View>) -> Option<This> {
 /// What the card's time in the anchor's copies goes under (`crate::cardzones`).
 const CARD_COPY: &str = "layer: DLSS ray reconstruction's copy of the G-buffer";
 
-/// At the anchor's dispatch (`crate::draw`), after its bind: `views` are the
-/// views its table has at [`ANCHOR_ENTRIES`]. GB0 to GB2 are copied into
-/// this frame's set, recorded into `list` ahead of the dispatch, and the
-/// set is stamped with the render frame.
+/// At the anchor's dispatch (`crate::draw`), ahead of its bind: `views` are
+/// the views its table has at [`ANCHOR_ENTRIES`]. GB0 to GB2 are copied into
+/// the copies, recorded into `list` ahead of the dispatch, and the copy is
+/// stamped with the render frame.
 pub(crate) fn at_anchor(list: &HostList, views: [Option<View>; 3]) {
     if GIVEN_UP.get().is_some() {
         return;
@@ -388,7 +395,6 @@ pub(crate) fn at_anchor(list: &HostList, views: [Option<View>; 3]) {
     let Some(host) = crate::host::host() else { return };
     let now = crate::dlss::render_frame();
     let mut anchor = held(&ANCHOR_STATE);
-    let set = (now & 1) as usize;
     let sources = [&h0.texture, &h1.texture, &h2.texture];
     {
         // The copy is ordered after the G-buffer's writes by the title's own
@@ -400,8 +406,8 @@ pub(crate) fn at_anchor(list: &HostList, views: [Option<View>; 3]) {
             tracing::info!(?layouts, "Ray Reconstruction: the G-buffer's layouts at its first copy (1 generic read)");
         }
     }
-    let Some(copies) = copy_set(&host.device, &sources, anchor.sets[set].as_ref()) else { return };
-    anchor.sets[set] = Some(copies.clone());
+    let Some(copies) = copy_set(&host.device, &sources, anchor.copies.as_ref()) else { return };
+    anchor.copies = Some(copies.clone());
     crate::cardzones::own(list, CARD_COPY);
     const COPY_SOURCE: u32 = 0x800;
     for title in [t0, t1, t2] {
@@ -434,7 +440,6 @@ pub(crate) fn at_anchor(list: &HostList, views: [Option<View>; 3]) {
     // The title's host textures outlive a release of theirs until the list has run.
     list.hold(Box::new([h0, h1, h2]));
     anchor.stamps.anchored(now);
-    anchor.set = set;
     COPIED.fetch_add(1, Relaxed);
 }
 
@@ -491,8 +496,7 @@ pub(crate) fn after_hit_writer(list: &HostList, hash: &str, view: Option<View>) 
     };
     let Some(host) = crate::host::host() else { return };
     let key = (desc.Width, desc.Height, desc.MipLevels, desc.Format.0);
-    let set = (now & 1) as usize;
-    let ours = match hit.sets[set].as_ref().filter(|(_, k)| *k == key) {
+    let ours = match hit.copy.as_ref().filter(|(_, k)| *k == key) {
         Some((t, _)) => t.clone(),
         None => {
             let like = D3D12_RESOURCE_DESC { Alignment: 0, Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN, Flags: D3D12_RESOURCE_FLAG_NONE, ..desc };
@@ -502,7 +506,7 @@ pub(crate) fn after_hit_writer(list: &HostList, hash: &str, view: Option<View>) 
                 format = desc.Format.0,
                 "Ray Reconstruction: a copy of the reflections' hit distance made"
             );
-            hit.sets[set] = Some((made.clone(), key));
+            hit.copy = Some((made.clone(), key));
             made
         }
     };
@@ -521,7 +525,6 @@ pub(crate) fn after_hit_writer(list: &HostList, hash: &str, view: Option<View>) 
     list.keep(&ours);
     list.hold(Box::new(theirs));
     hit.stamps.anchored(now);
-    hit.set = set;
     HIT_COPIED.fetch_add(1, Relaxed);
 }
 
@@ -740,18 +743,14 @@ pub(crate) fn record(
             }
             Take::Fresh => false,
         };
-        let set = anchor.set;
-        (anchor.sets[set].clone()?, late)
+        (anchor.copies.clone()?, late)
     };
     // The frame's hit distance, as its G-buffer's copy.
     let hit = {
         let mut hit = held(&HIT_STATE);
         match hit.stamps.take(crate::dlss::render_frame()) {
             Take::None => None,
-            Take::Fresh | Take::Reused => {
-                let set = hit.set;
-                hit.sets[set].as_ref().map(|(t, _)| t.clone())
-            }
+            Take::Fresh | Take::Reused => hit.copy.as_ref().map(|(t, _)| t.clone()),
         }
     };
     // SAFETY: the host texture of the dispatch's depth, alive through this call.
