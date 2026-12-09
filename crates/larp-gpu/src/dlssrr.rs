@@ -420,10 +420,10 @@ pub(crate) struct Inputs {
 /// What became of an upscaler dispatch Ray Reconstruction was armed for.
 #[derive(Clone, Copy)]
 pub(crate) enum Outcome {
-    /// Evaluated: with a G-buffer copy stamped in the render frame before
-    /// (`late`: recorded across the frame's start; the card's order still
-    /// makes it this frame's, `guides`), with a specular hit distance and
-    /// its matrices (`hit`).
+    /// Evaluated: with a G-buffer copy stamped up to two render frames off
+    /// this one (`late`: recorded across the clock's turns; the card's order
+    /// still makes it this frame's, `guides`), with a specular hit distance
+    /// and its matrices (`hit`).
     Evaluated { late: bool, hit: bool },
     /// No copy of the G-buffer for the frame: Super Resolution ran.
     NoGuides,
@@ -458,7 +458,7 @@ impl Tally {
     /// features (made, released) since the start.
     pub(crate) fn line(&self, copies: [u64; 2], features: [u64; 2]) -> String {
         format!(
-            "{} evaluated ({} with a copy stamped a frame earlier, {} without a hit distance), {} without a G-buffer (Super \
+            "{} evaluated ({} with a copy stamped off this frame, {} without a hit distance), {} without a G-buffer (Super \
              Resolution ran); since the start {} G-buffer copies, {} hit distance copies, features {} made, {} released",
             self.evaluated, self.late, self.no_hit, self.no_guides, copies[0], copies[1], features[0], features[1]
         )
@@ -913,7 +913,7 @@ mod status_tests {
         t.add(Outcome::Evaluated { late: false, hit: true });
         assert_eq!(t.dispatches(), 4);
         let line = t.line([5, 3], [1, 0]);
-        for part in ["3 evaluated", "1 with a copy stamped a frame earlier", "1 without a G-buffer", "1 without a hit distance",
+        for part in ["3 evaluated", "1 with a copy stamped off this frame", "1 without a G-buffer", "1 without a hit distance",
             "5 G-buffer copies", "3 hit distance copies", "1 made", "0 released"]
         {
             assert!(line.contains(part), "{part}: {line}");
