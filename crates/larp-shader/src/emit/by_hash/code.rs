@@ -986,36 +986,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     // constant) is 4, to soften the fixed checkerboard's edges.
     Code { len: 35712, fnv: 0xb6e6_48d7_6401_6f9a, from: 0x88, to: 0x8c, every_host: true, words: &[0x4A08_2280] }, // v_add_nc_u32 v4, s0, v17 -> 0, v17 (checkerboard phase without the frame)
     Code { len: 3264, fnv: 0x35f4_6c1b_5a4e_f82f, from: 0x2dc, to: 0x2e0, every_host: true, words: &[0xBE95_0384] }, // s_xor_b32 s21, s16, 3 -> s_mov_b32 s21, 4
-    // Sun shadows from the cascades (CS_ShadowRenderTiledCascades and its checkerboard CB variant,
-    // both lighting copies): a 64x64 blue noise plus 0.618 x (frame & 63) rotates the PCF and blocker
-    // kernels, dithers the cascade blend and the depth bias, jitters the contact-shadow march and
-    // the half-res mask's upsample pattern every frame, with no history: the title's TAA averaged it.
-    // The frame index is 0, so the noise is the same every frame (spatial blue noise only).
-    Code { len: 32512, fnv: 0x9100_dd4c_7737_4d21, from: 0x12b4, to: 0x12b8, every_host: true, words: &[0x8702_8036] }, // s_and_b32 s2, s54, 63 -> 0
-    Code { len: 32512, fnv: 0x9100_dd4c_7737_4d21, from: 0x493c, to: 0x4940, every_host: true, words: &[0x8702_8032] }, // s_and_b32 s2, s50, 63 -> 0
-    Code { len: 32512, fnv: 0x9100_dd4c_7737_4d21, from: 0x2774, to: 0x2778, every_host: true, words: &[0x4A36_3680] }, // v_add_nc_u32 v27, s54, v27 -> 0, v27
-    Code { len: 32512, fnv: 0x9100_dd4c_7737_4d21, from: 0x5dfc, to: 0x5e00, every_host: true, words: &[0x4A36_3680] }, // v_add_nc_u32 v27, s50, v27 -> 0, v27
-    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0x133c, to: 0x1340, every_host: true, words: &[0x8708_8058] }, // s_and_b32 s8, s88, 63 -> 0
-    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0x4f44, to: 0x4f48, every_host: true, words: &[0x8708_8058] }, // s_and_b32 s8, s88, 63 -> 0
-    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0x9bd8, to: 0x9bdc, every_host: true, words: &[0x8708_8058] }, // s_and_b32 s8, s88, 63 -> 0
-    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0xda38, to: 0xda3c, every_host: true, words: &[0x8708_8058] }, // s_and_b32 s8, s88, 63 -> 0
-    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0x2d8c, to: 0x2d90, every_host: true, words: &[0x4A54_5480] }, // v_add_nc_u32 v42, s88, v42 -> 0, v42
-    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0x6994, to: 0x6998, every_host: true, words: &[0x4A54_5480] }, // v_add_nc_u32 v42, s88, v42 -> 0, v42
-    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0xb530, to: 0xb534, every_host: true, words: &[0x4A44_4480] }, // v_add_nc_u32 v34, s88, v34 -> 0, v34
-    Code { len: 71424, fnv: 0xd4ad_cd05_ee09_9342, from: 0xf37c, to: 0xf380, every_host: true, words: &[0x4A42_4280] }, // v_add_nc_u32 v33, s88, v33 -> 0, v33
-    // Stochastic reflections (sr_denoising), the passes' trust in their history and their blur:
-    // tracing is quarter-res (a ray per 2x2); a temporal resolve keeps history in proportion to
-    // L = sat(2 - |history - mean| / (window x sigma)), the mean and sigma from a 5x5 quarter-res
-    // neighbourhood weighted 1/(1 + 5 d^2) (about 2 rays), so they are noisy and history keeps being
-    // rejected down to a floor of 0.25: a pixel is then 75% one ray. Here, in every resolve that has
-    // them: neighbourhood weight 1/(1 + 2 d^2), the luminance window doubled, the floor 0.4.
-    // The blurs (BilateralBlur*, SpatialFilter*) take at least 4 taps (were 2). BilateralBlur's
-    // radius doubles while the pixel's history (TR2's metadata bits 10-12) is under 4 frames:
-    // v_bfe_i32 takes bit 12 (-1 from 4 frames on) in place of the metadata's 0x7f mask (only its
-    // byte 0 is read after it, and TR2 writes nothing above bit 6 there); shifted to the exponent
-    // (in the v_nop's slot) and added to 1.0's bits it is 1.0 or 0.5, which the radius base s59
-    // is multiplied by in place of the constant 0.5 (no ldexp: the translation has none). TR2 also restarts the blur's
-    // strength at 0.5 after a reset (was 0.4).
     Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x894, to: 0x898, every_host: true, words: &[0x0000_4000] }, // TR2_Opaque_FrameStatistics: v_fma_f16 lit(0x4500) -> lit(0x4000) (5 -> 2)
     Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x964, to: 0x968, every_host: true, words: &[0x0000_4000] }, // TR2_Opaque_FrameStatistics: v_fma_f16 lit(0x4500) -> lit(0x4000) (5 -> 2)
     Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0xa34, to: 0xa38, every_host: true, words: &[0x0000_4000] }, // TR2_Opaque_FrameStatistics: v_fma_f16 lit(0x4500) -> lit(0x4000) (5 -> 2)
