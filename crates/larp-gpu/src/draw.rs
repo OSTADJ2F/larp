@@ -4352,6 +4352,9 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
+        if crate::dlssrr::asked() {
+            self.ray_reconstruction_hit(list, p);
+        }
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -4361,16 +4364,27 @@ impl State {
     /// G-buffer is expected are handed over, to be copied ahead of it.
     fn ray_reconstruction_anchor(&self, list: &HostList, p: &HostPipeline) {
         let Some(stage) = p.stages.first() else { return };
-        let Some(entries) = crate::dlssrr::anchor_entries(&stage.shader.hash) else { return };
-        let roots = self.roots_ref(true);
-        let views = entries.map(|k| {
-            let table = stage.plan.tables.iter().find(|t| t.named.get(k as usize).is_some_and(Option::is_some))?;
-            match roots.get(usize::from(table.slot)) {
-                Some(&Root::Table(first)) => crate::descriptor::view(first + u64::from(k) * 32),
-                _ => None,
-            }
-        });
-        crate::dlssrr::at_anchor(list, views);
+        let Some((slot, entries)) = crate::dlssrr::anchor_entries(&stage.shader.hash) else { return };
+        crate::dlssrr::at_anchor(list, entries.map(|k| self.compute_view(stage, slot, k)));
+    }
+
+    /// Ray Reconstruction's specular hit distance is the reflections'
+    /// (`crate::dlssrr`): right behind the dispatch of a program that
+    /// writes it, the view its table has there is handed over, to be copied.
+    fn ray_reconstruction_hit(&self, list: &HostList, p: &HostPipeline) {
+        let Some(stage) = p.stages.first() else { return };
+        let Some((slot, entry)) = crate::dlssrr::hit_writer(&stage.shader.hash) else { return };
+        crate::dlssrr::after_hit_writer(list, self.compute_view(stage, slot, entry));
+    }
+
+    /// The view at entry `entry` of the table the bound compute root
+    /// parameter `slot` names, if the stage's plan names that entry there.
+    fn compute_view(&self, stage: &crate::pipeline::host::Stage, slot: u8, entry: u32) -> Option<crate::descriptor::View> {
+        let named = stage.plan.tables.iter().any(|t| t.slot == slot && t.named.get(entry as usize).is_some_and(Option::is_some));
+        match self.roots_ref(true).get(usize::from(slot)) {
+            Some(&Root::Table(first)) if named => crate::descriptor::view(first + u64::from(entry) * 32),
+            _ => None,
+        }
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of

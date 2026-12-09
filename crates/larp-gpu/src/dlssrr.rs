@@ -37,7 +37,20 @@ use crate::host::HostList;
 
 mod guides;
 
-pub(crate) use guides::{anchor_entries, at_anchor};
+pub(crate) use guides::{after_hit_writer, anchor_entries, at_anchor, hit_writer};
+
+/// What NGX is given for the specular hit distance: the texture and the
+/// two matrices (16 `f32` each, row by row, alive with `camera`), or none of
+/// the three where either is missing.
+pub(crate) fn hit_inputs(
+    camera: Option<&([[f32; 4]; 4], [[f32; 4]; 4])>,
+    hit: Option<*mut c_void>,
+) -> (*mut c_void, *const c_void, *const c_void) {
+    match (camera, hit) {
+        (Some((to_view, to_clip)), Some(hit)) => (hit, to_view.as_ptr().cast(), to_clip.as_ptr().cast()),
+        _ => (std::ptr::null_mut(), std::ptr::null(), std::ptr::null()),
+    }
+}
 
 /// Whether NGX offers Ray Reconstruction, set once by [`crate::dlss::prepare`].
 static AVAILABLE: OnceLock<Result<(), String>> = OnceLock::new();
@@ -577,9 +590,10 @@ pub(crate) fn evaluate(
         map.set_resource(c"GBuffer.Normals", guides.normals_roughness);
         map.set_resource(c"GBuffer.Roughness", null);
         // Specular hit distance with the camera's matrices, or neither.
-        map.set_resource(c"DLSSD.SpecularHitDistance", null);
-        map.set_pointer(c"WorldToViewMatrix", std::ptr::null());
-        map.set_pointer(c"ViewToClipMatrix", std::ptr::null());
+        let (hit, to_view, to_clip) = hit_inputs(camera.as_ref(), guides.hit_distance);
+        map.set_resource(c"DLSSD.SpecularHitDistance", hit);
+        map.set_pointer(c"WorldToViewMatrix", to_view);
+        map.set_pointer(c"ViewToClipMatrix", to_clip);
         for unused in [
             c"GBuffer.SpecularMvec",
             c"ExposureTexture",
@@ -676,6 +690,28 @@ mod feature_tests {
         assert_eq!(offered_preset(None), 6);
         for refused in [1, 2, 3, 7, 15, 99] {
             assert_eq!(offered_preset(Some(refused)), 6, "{refused}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod hit_distance_tests {
+    use super::hit_inputs;
+
+    #[test]
+    fn without_a_camera_no_hit_distance_is_given() {
+        let m = [[1.0f32, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let camera = (m, m);
+        let hit = 0x1000 as *mut std::ffi::c_void;
+        // Both: the texture and the two matrices, row by row.
+        let (texture, to_view, to_clip) = hit_inputs(Some(&camera), Some(hit));
+        assert_eq!(texture, hit);
+        assert_eq!(to_view, camera.0.as_ptr().cast());
+        assert_eq!(to_clip, camera.1.as_ptr().cast());
+        // Either missing: neither (RR computes no specular motion from half of it).
+        for (camera, hit) in [(None, Some(hit)), (Some(&camera), None), (None, None)] {
+            let (texture, to_view, to_clip) = hit_inputs(camera, hit);
+            assert!(texture.is_null() && to_view.is_null() && to_clip.is_null());
         }
     }
 }

@@ -24,6 +24,13 @@
 //! (`DLSS.Roughness.Mode` packed); the sky (depth at the far value) has the
 //! guide's defaults. N.V needs the camera; without it N.V is 1.
 //!
+//! The specular hit distance (G-3.4.9) is the reflections' own: the
+//! spatial filter writes it per 2x2 block ([`hit_writer`]), copied right
+//! behind its dispatch ([`after_hit_writer`]); the pass takes for each pixel
+//! its block's (a neighbouring block's where the block's depth is more than
+//! 5 % off the pixel's, the nearest by depth), as a distance (its absolute
+//! value; 0 where there is none), 65504 for the sky.
+//!
 //! Copies one frame old are used once ([`Stamps`]); older ones never: a
 //! frame with no G-buffer of its own (a menu, the pause map, a video) has
 //! no guides, and Ray Reconstruction gives way to Super Resolution.
@@ -52,14 +59,35 @@ pub(crate) const SHADER: &str = include_str!("guides.hlsl");
 /// The program that reads the whole G-buffer: the first 16 digits of its
 /// container's hash, as the layer prints it.
 pub(crate) const ANCHOR: &str = "f0c91b4d2578f5bf";
-/// The entries of its table (user data 4, 32-byte views: the listing's
-/// dword offset over 8) holding GB0 (t115, dword 584), GB1 (t116, 1168)
-/// and GB2 (t117, 752).
+/// Its table's root parameter (user data 4) and the entries in it (32-byte
+/// views: the listing's dword offset over 8) holding GB0 (t115, dword 584),
+/// GB1 (t116, 1168) and GB2 (t117, 752).
+pub(crate) const ANCHOR_TABLE: u8 = 0;
 pub(crate) const ANCHOR_ENTRIES: [u32; 3] = [73, 146, 94];
 
-/// [`ANCHOR_ENTRIES`] if `hash` is the anchor's program.
-pub(crate) fn anchor_entries(hash: &str) -> Option<[u32; 3]> {
-    hash.get(..16).is_some_and(|h| h.eq_ignore_ascii_case(ANCHOR)).then_some(ANCHOR_ENTRIES)
+fn program_is(hash: &str, program: &str) -> bool {
+    hash.get(..16).is_some_and(|h| h.eq_ignore_ascii_case(program))
+}
+
+/// The table's root parameter and [`ANCHOR_ENTRIES`] if `hash` is the
+/// anchor's program.
+pub(crate) fn anchor_entries(hash: &str) -> Option<(u8, [u32; 3])> {
+    program_is(hash, ANCHOR).then_some((ANCHOR_TABLE, ANCHOR_ENTRIES))
+}
+
+/// The reflections' spatial filters, `sr_denoising:CS_SpatialFilter` and
+/// `CS_SpatialFilter_Std` (same bindings): they write the quarter-resolution
+/// hit distance, `u32` (user data 5's table, root parameter 1, dword 80):
+/// per 2x2 block (+-distance, a vector), negative where the filter had
+/// samples (`DENOISING-RR-BRIEF.md` 10a).
+pub(crate) const HIT_WRITERS: [&str; 2] = ["ff6fdf23ce0b9048", "63381c3250b287fa"];
+pub(crate) const HIT_TABLE: u8 = 1;
+pub(crate) const HIT_ENTRY: u32 = 10;
+
+/// The table's root parameter and entry of the hit distance if `hash` is a
+/// spatial filter's program.
+pub(crate) fn hit_writer(hash: &str) -> Option<(u8, u32)> {
+    HIT_WRITERS.iter().any(|p| program_is(hash, p)).then_some((HIT_TABLE, HIT_ENTRY))
 }
 
 /// This frame's guide buffers, the host textures, each resting in the
@@ -68,6 +96,8 @@ pub(crate) struct Guides {
     pub(crate) diffuse: *mut c_void,
     pub(crate) specular: *mut c_void,
     pub(crate) normals_roughness: *mut c_void,
+    /// The specular hit distance, where the frame's reflections gave one.
+    pub(crate) hit_distance: Option<*mut c_void>,
 }
 
 /// What a G-buffer copy is for an upscaler dispatch of a render frame.
@@ -136,6 +166,7 @@ pub(crate) struct Constants {
 const CONSTANTS: u32 = (size_of::<Constants>() / 4) as u32;
 const F_CAMERA: u32 = 1;
 const F_DEPTH_INVERTED: u32 = 2;
+const F_HIT: u32 = 4;
 
 /// The typeless format a G-buffer target of `format` is copied into, and
 /// the one the pass reads the copy through (its bytes as stored): 8-bit
@@ -174,6 +205,16 @@ struct Anchor {
 }
 
 static ANCHOR_STATE: Mutex<Anchor> = Mutex::new(Anchor { stamps: Stamps { anchor: None, reused: None }, set: 0, sets: [None, None] });
+
+/// The frame's copy of the reflections' hit distance, as the G-buffer's:
+/// two, one a frame, stamped.
+struct HitCopies {
+    stamps: Stamps,
+    set: usize,
+    sets: [Option<(ID3D12Resource, Key)>; 2],
+}
+
+static HIT_STATE: Mutex<HitCopies> = Mutex::new(HitCopies { stamps: Stamps { anchor: None, reused: None }, set: 0, sets: [None, None] });
 
 /// Why the guides were given up for the run.
 static GIVEN_UP: OnceLock<String> = OnceLock::new();
@@ -350,16 +391,81 @@ pub(crate) fn at_anchor(list: &HostList, views: [Option<View>; 3]) {
     COPIED.fetch_add(1, Relaxed);
 }
 
-/// Views in our heap, used as a ring: a pass writes seven (four shader
-/// views, three unordered access views), which last until its list has run.
-const PASS_VIEWS: u32 = 7;
+/// What the card's time in the hit distance's copy goes under.
+const CARD_HIT: &str = "layer: DLSS ray reconstruction's copy of the hit distance";
+
+/// Right behind a spatial filter's dispatch ([`hit_writer`], `crate::draw`):
+/// `view` is the view its table has where it writes the hit distance. The
+/// texture is copied into this frame's copy of ours, recorded into `list`,
+/// from the layout the dispatch left it in and back, and the copy stamped.
+pub(crate) fn after_hit_writer(list: &HostList, view: Option<View>) {
+    if GIVEN_UP.get().is_some() {
+        return;
+    }
+    let said = |why: &str| {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(why, "Ray Reconstruction: no specular hit distance from the reflections (said once)");
+        }
+    };
+    let Some(View::Unordered(r, _, _)) = view else {
+        said("the spatial filter's view is no unordered view of a texture object");
+        return;
+    };
+    let Some(theirs) = crate::resource::host_copy(r as This) else { return };
+    let Some(layout) = list.layout_now(&theirs) else {
+        said("the hit distance texture has more than one subresource");
+        return;
+    };
+    let Some(host) = crate::host::host() else { return };
+    // SAFETY: a live resource.
+    let desc = unsafe { theirs.texture.GetDesc() };
+    let key = (desc.Width, desc.Height, desc.MipLevels, desc.Format.0);
+    let now = crate::dlss::render_frame();
+    let set = (now & 1) as usize;
+    let mut hit = held(&HIT_STATE);
+    let ours = match hit.sets[set].as_ref().filter(|(_, k)| *k == key) {
+        Some((t, _)) => t.clone(),
+        None => {
+            let like = D3D12_RESOURCE_DESC { Alignment: 0, Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN, Flags: D3D12_RESOURCE_FLAG_NONE, ..desc };
+            let Some(made) = make_texture(&host.device, &like, "a copy of the hit distance") else { return };
+            tracing::info!(
+                size = format_args!("{}x{}", desc.Width, desc.Height),
+                format = desc.Format.0,
+                "Ray Reconstruction: a copy of the reflections' hit distance made"
+            );
+            hit.sets[set] = Some((made.clone(), key));
+            made
+        }
+    };
+    crate::cardzones::own(list, CARD_HIT);
+    let [to, back] = crate::barriers::around(&theirs.texture, crate::barriers::WHOLE, layout, crate::barriers::ACCESS_COPY_SOURCE);
+    use crate::host::transition;
+    crate::barriers::record_textures(&list.list, std::slice::from_ref(&to));
+    // SAFETY: an open host list; the title's texture in a copy-source
+    // layout in it, ours resting in [`REST`]; alike in size and format.
+    unsafe {
+        list.list.ResourceBarrier(&[transition(&ours, REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
+        list.list.CopyResource(&ours, &theirs.texture);
+        list.list.ResourceBarrier(&[transition(&ours, D3D12_RESOURCE_STATE_COPY_DEST, REST)]);
+    }
+    crate::barriers::record_textures(&list.list, std::slice::from_ref(&back));
+    list.keep(&ours);
+    list.hold(Box::new(theirs));
+    hit.stamps.anchored(now);
+    hit.set = set;
+}
+
+/// Views in our heap, used as a ring: a pass writes nine (five shader
+/// views, four unordered access views), which last until its list has run.
+const PASS_VIEWS: u32 = 9;
 const VIEWS: u32 = PASS_VIEWS * 32;
 
 /// The guide textures at a render size, and their formats.
 struct Outputs {
     size: [u32; 2],
-    textures: [ID3D12Resource; 3],
-    formats: [DXGI_FORMAT; 3],
+    textures: [ID3D12Resource; 4],
+    formats: [DXGI_FORMAT; 4],
 }
 
 /// What the pass records with: the heap of its views, the root signature,
@@ -390,21 +496,21 @@ fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
 impl Pass {
     fn new(device: &ID3D12Device) -> windows::core::Result<Pass> {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        // t0 to t3, then u0 to u2.
+        // t0 to t4, then u0 to u3.
         let ranges = [
             D3D12_DESCRIPTOR_RANGE {
                 RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-                NumDescriptors: 4,
+                NumDescriptors: 5,
                 BaseShaderRegister: 0,
                 RegisterSpace: 0,
                 OffsetInDescriptorsFromTableStart: 0,
             },
             D3D12_DESCRIPTOR_RANGE {
                 RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
-                NumDescriptors: 3,
+                NumDescriptors: 4,
                 BaseShaderRegister: 0,
                 RegisterSpace: 0,
-                OffsetInDescriptorsFromTableStart: 4,
+                OffsetInDescriptorsFromTableStart: 5,
             },
         ];
         let params = [
@@ -478,7 +584,7 @@ impl Pass {
 
     /// The guide textures for a render size: the ones there are if they
     /// have it, else new ones.
-    fn outputs(&self, device: &ID3D12Device, size: [u32; 2]) -> Option<([ID3D12Resource; 3], [DXGI_FORMAT; 3])> {
+    fn outputs(&self, device: &ID3D12Device, size: [u32; 2]) -> Option<([ID3D12Resource; 4], [DXGI_FORMAT; 4])> {
         let mut outputs = held(&self.outputs);
         if let Some(o) = outputs.as_ref().filter(|o| o.size == size) {
             return Some((o.textures.clone(), o.formats));
@@ -490,9 +596,11 @@ impl Pass {
         } else {
             DXGI_FORMAT_R16G16B16A16_FLOAT
         };
-        let formats = [albedo, albedo, DXGI_FORMAT_R16G16B16A16_FLOAT];
-        let mut textures = Vec::with_capacity(3);
-        for (format, what) in formats.iter().zip(["the diffuse albedo guide", "the specular albedo guide", "the normals guide"]) {
+        // The hit distance in a 16-bit float (G-3.4.9).
+        let formats = [albedo, albedo, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT];
+        let mut textures = Vec::with_capacity(4);
+        let whats = ["the diffuse albedo guide", "the specular albedo guide", "the normals guide", "the hit distance guide"];
+        for (format, what) in formats.iter().zip(whats) {
             let desc = D3D12_RESOURCE_DESC {
                 Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                 Width: u64::from(size[0].max(1)),
@@ -506,7 +614,7 @@ impl Pass {
             };
             textures.push(make_texture(device, &desc, what)?);
         }
-        let textures: [ID3D12Resource; 3] = textures.try_into().ok()?;
+        let textures: [ID3D12Resource; 4] = textures.try_into().ok()?;
         tracing::info!(
             size = format_args!("{}x{}", size[0], size[1]),
             albedo_format = albedo.0,
@@ -563,6 +671,17 @@ pub(crate) fn record(
         let set = anchor.set;
         anchor.sets[set].clone()?
     };
+    // The frame's hit distance, as its G-buffer's copy.
+    let hit = {
+        let mut hit = held(&HIT_STATE);
+        match hit.stamps.take(crate::dlss::render_frame()) {
+            Take::None => None,
+            Take::Fresh | Take::Reused => {
+                let set = hit.set;
+                hit.sets[set].as_ref().map(|(t, _)| t.clone())
+            }
+        }
+    };
     // SAFETY: the host texture of the dispatch's depth, alive through this call.
     let depth = unsafe { ID3D12Resource::from_raw_borrowed(&depth) }?;
     let host = crate::host::host()?;
@@ -575,6 +694,9 @@ pub(crate) fn record(
     }
     if let Some((from_world, to_clip)) = camera {
         camera_constants(&mut constants, from_world, to_clip);
+    }
+    if hit.is_some() {
+        constants.flags |= F_HIT;
     }
     let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / PASS_VIEWS) * PASS_VIEWS;
     let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
@@ -609,19 +731,27 @@ pub(crate) fn record(
             host.device.CreateShaderResourceView(texture, Some(&srv(format)), cpu(k as u32));
         }
         host.device.CreateShaderResourceView(depth, Some(&srv(depth_format)), cpu(3));
-        for (k, (texture, format)) in outputs.iter().zip(formats).enumerate() {
-            host.device.CreateUnorderedAccessView(texture, None::<&ID3D12Resource>, Some(&uav(format)), cpu(4 + k as u32));
+        match &hit {
+            Some(texture) => {
+                let format = crate::mvfg::read_format(texture.GetDesc().Format);
+                host.device.CreateShaderResourceView(texture, Some(&srv(format)), cpu(4));
+            }
+            // A null view: the shader reads none (`F_HIT`).
+            None => host.device.CreateShaderResourceView(None, Some(&srv(DXGI_FORMAT_R32G32B32A32_FLOAT)), cpu(4)),
         }
-        l.ResourceBarrier(&[to_write(&outputs[0]), to_write(&outputs[1]), to_write(&outputs[2])]);
+        for (k, (texture, format)) in outputs.iter().zip(formats).enumerate() {
+            host.device.CreateUnorderedAccessView(texture, None::<&ID3D12Resource>, Some(&uav(format)), cpu(5 + k as u32));
+        }
+        l.ResourceBarrier(&outputs.each_ref().map(to_write));
         l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         l.SetComputeRootSignature(&pass.root);
         l.SetPipelineState(pipeline);
         l.SetComputeRoot32BitConstants(0, CONSTANTS, (&raw const constants).cast(), 0);
         l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) });
         l.Dispatch(render[0].div_ceil(8), render[1].div_ceil(8), 1);
-        l.ResourceBarrier(&[to_rest(&outputs[0]), to_rest(&outputs[1]), to_rest(&outputs[2])]);
+        l.ResourceBarrier(&outputs.each_ref().map(to_rest));
     }
-    for texture in outputs.iter().chain(&copies.textures) {
+    for texture in outputs.iter().chain(&copies.textures).chain(&hit) {
         list.keep(texture);
     }
     state.after_foreign(list);
@@ -630,18 +760,35 @@ pub(crate) fn record(
         diffuse: outputs[0].as_raw(),
         specular: outputs[1].as_raw(),
         normals_roughness: outputs[2].as_raw(),
+        hit_distance: hit.is_some().then(|| outputs[3].as_raw()),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Constants, Stamps, Take, anchor_entries, gbuffer_formats};
+    use super::{Constants, Stamps, Take, anchor_entries, gbuffer_formats, hit_writer};
+
+    #[test]
+    fn the_hit_distance_is_taken_from_both_spatial_filters() {
+        // sr_denoising:CS_SpatialFilter and _Std: u32, user data 5's table
+        // (root parameter 1), dword 80.
+        assert_eq!(hit_writer("ff6fdf23ce0b9048"), Some((1, 10)));
+        assert_eq!(hit_writer("63381c3250b287fa"), Some((1, 10)));
+        assert_eq!(hit_writer("71883e40620a567a"), None);
+        assert_eq!(hit_writer(""), None);
+    }
+
+    #[test]
+    fn the_sky_has_the_largest_half_float_as_hit_distance() {
+        // G-3.4.9: FP16's largest (the shader's SKY_HIT_DISTANCE).
+        assert!(super::SHADER.contains("static const float SKY_HIT_DISTANCE = 65504.0;"));
+    }
 
     #[test]
     fn the_anchor_is_the_material_classing_by_its_hash() {
-        assert_eq!(anchor_entries("f0c91b4d2578f5bf"), Some([73, 146, 94]));
-        assert_eq!(anchor_entries("F0C91B4D2578F5BF"), Some([73, 146, 94]));
-        assert_eq!(anchor_entries("f0c91b4d2578f5bf0123"), Some([73, 146, 94]));
+        assert_eq!(anchor_entries("f0c91b4d2578f5bf"), Some((0, [73, 146, 94])));
+        assert_eq!(anchor_entries("F0C91B4D2578F5BF"), Some((0, [73, 146, 94])));
+        assert_eq!(anchor_entries("f0c91b4d2578f5bf0123"), Some((0, [73, 146, 94])));
         // The lighting combine reads no G-buffer; a short or other hash is none.
         assert_eq!(anchor_entries("ab619d0b7b7684d2"), None);
         assert_eq!(anchor_entries("f0c91b4d"), None);
