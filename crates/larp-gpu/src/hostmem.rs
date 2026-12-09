@@ -88,6 +88,9 @@ pub(crate) enum Pool {
     /// Ray Reconstruction's copies of the G-buffer and guide buffers
     /// (`crate::dlssrr`).
     RayReconstruction,
+    /// The depth of field's layers, its composite moved behind the
+    /// upscaler (`crate::dof::after`).
+    DepthOfField,
     /// Upload and staging memory the CPU fills for the card to read.
     Upload,
     /// Memory the card writes for the CPU to read: read-back buffers,
@@ -103,7 +106,7 @@ pub(crate) enum Pool {
 }
 
 /// Every pool, in [`Pool`]'s order.
-pub(crate) const POOLS: [Pool; 14] = [
+pub(crate) const POOLS: [Pool; 15] = [
     Pool::Streamed,
     Pool::Textures,
     Pool::Copies,
@@ -114,6 +117,7 @@ pub(crate) const POOLS: [Pool; 14] = [
     Pool::FrameGen,
     Pool::Sharpen,
     Pool::RayReconstruction,
+    Pool::DepthOfField,
     Pool::Upload,
     Pool::ReadBack,
     Pool::Diagnostics,
@@ -135,6 +139,7 @@ impl Pool {
             Pool::FrameGen => ("pool.frame_gen", "frame generation"),
             Pool::Sharpen => ("pool.sharpen", "sharpening"),
             Pool::RayReconstruction => ("pool.ray_reconstruction", "ray reconstruction"),
+            Pool::DepthOfField => ("pool.depth_of_field", "depth of field"),
             Pool::Upload => ("pool.upload", "upload, staging"),
             Pool::ReadBack => ("pool.read_back", "read-backs"),
             Pool::Diagnostics => ("pool.diagnostics", "diagnostics"),

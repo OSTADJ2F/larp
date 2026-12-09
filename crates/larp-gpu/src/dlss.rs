@@ -1930,16 +1930,21 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     // Ray Reconstruction's input hooks run while it is to be evaluated.
     let armed = crate::dlssrr::arm(ctx.fsr.is_none(), ctx.rr.refuses(render, upscale), render, upscale);
     if let Some(fsr) = &ctx.fsr {
+        // FSR answers: the depth of field's composite is drawn as it is.
+        crate::dof::after::note_upscaler(0);
         return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
     }
     let Some(ngx) = NGX.get() else { return FFX_ERROR };
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
     let mut code = FFX_ERROR;
     let mut ran = false;
-    let (title_depth, title_vectors, title_reset) = (depth, vectors, reset);
+    let (title_color, title_depth, title_vectors, title_reset) = (color, depth, vectors, reset);
     crate::list::with_state(title_list, |list, state| {
         ran = true;
         *LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()) = Some((render, upscale, list.id()));
+        // The picture DLSS upscales: its depth of field's composite goes
+        // behind the upscaler (`crate::dof::after`).
+        crate::dof::after::note_upscaler(title_color as usize);
         let found = (input(list, color), input(list, depth), input(list, vectors), output(list, out));
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
             SKIPPED.fetch_add(1, Relaxed);
@@ -1954,6 +1959,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                      output keeps what it had (said once; counted)"
                 );
             }
+            crate::dof::after::reset(list, state);
             return;
         };
         let exposure = input(list, exposure);
@@ -2044,6 +2050,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                         state.after_foreign(list);
                         crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
                     }
+                    crate::dof::after::reset(list, state);
                     return;
                 };
                 crate::cardzones::own(list, "layer: upscaler (DLSS)");
@@ -2121,6 +2128,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         } else {
             once_failed("evaluating", result);
         }
+        // The depth of field's composite, moved behind the upscaler where
+        // DLSS answers (`crate::dof::after`): its layers over the picture.
+        crate::dof::after::upscaled(list, state, out, title_color as usize, render, upscale, jitter, succeeded(result));
         crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
     });
     if !ran {

@@ -240,6 +240,7 @@
         "pool.alias_pool": "takma ad havuzu",
         "pool.bind": "bağlama tabloları",
         "pool.copies": "bellek kopyaları",
+        "pool.depth_of_field": "alan derinliği",
         "pool.diagnostics": "tanılama",
         "pool.fed_heap": "grafik yığını",
         "pool.frame_gen": "kare üretimi",

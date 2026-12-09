@@ -161,7 +161,7 @@ pub(crate) fn hit_region(size: (u64, u32), render: [u32; 2]) -> [u32; 2] {
 
 /// Whether shaders on the host can load from `format` through a typed
 /// unordered access view.
-fn typed_load(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
+pub(crate) fn typed_load(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
     let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
     // SAFETY: a plain query into a struct of its size.
     let asked = unsafe {
@@ -728,6 +728,11 @@ struct ViewSet {
 }
 
 impl ViewSets {
+    /// None kept.
+    pub(crate) const fn new() -> ViewSets {
+        ViewSets { sets: Vec::new() }
+    }
+
     /// The ring slot of the kept set naming `key`, unless the ring (its
     /// count `taken_now`) has come round to that slot since.
     pub(crate) fn find(&self, key: &[(usize, i32)], taken_now: u32) -> Option<u32> {
@@ -746,9 +751,9 @@ impl ViewSets {
 }
 
 /// The sites' sets: the G-buffer's copy, the hit distance's, the pass.
-static ANCHOR_VIEWS: Mutex<ViewSets> = Mutex::new(ViewSets { sets: Vec::new() });
-static HIT_VIEWS: Mutex<ViewSets> = Mutex::new(ViewSets { sets: Vec::new() });
-static PASS_SETS: Mutex<ViewSets> = Mutex::new(ViewSets { sets: Vec::new() });
+static ANCHOR_VIEWS: Mutex<ViewSets> = Mutex::new(ViewSets::new());
+static HIT_VIEWS: Mutex<ViewSets> = Mutex::new(ViewSets::new());
+static PASS_SETS: Mutex<ViewSets> = Mutex::new(ViewSets::new());
 
 /// The guide textures at a render size, and their formats.
 struct Outputs {

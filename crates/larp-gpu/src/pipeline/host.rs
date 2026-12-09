@@ -130,6 +130,38 @@ fn integer_format(f: DXGI_FORMAT) -> bool {
     )
 }
 
+/// Whether a target's blend is `out = S + dst * T` with S and T from the
+/// source alone: blending off (`out = src`), or a sum whose two factors do
+/// not read the target (not its colour or alpha, nor the saturated source
+/// alpha, which does), and no logic operation.
+pub(crate) fn blend_of_source(b: &D3D12_RENDER_TARGET_BLEND_DESC) -> bool {
+    let of_source = |f: D3D12_BLEND| {
+        !matches!(
+            f,
+            D3D12_BLEND_DEST_ALPHA
+                | D3D12_BLEND_INV_DEST_ALPHA
+                | D3D12_BLEND_DEST_COLOR
+                | D3D12_BLEND_INV_DEST_COLOR
+                | D3D12_BLEND_SRC_ALPHA_SAT
+        )
+    };
+    if b.LogicOpEnable.as_bool() {
+        return false;
+    }
+    !b.BlendEnable.as_bool() || (b.BlendOp == D3D12_BLEND_OP_ADD && of_source(b.SrcBlend) && of_source(b.DestBlend))
+}
+
+/// Whether a depth-stencil state writes depth (enabled, with a write mask)
+/// or stencil (enabled, with a write mask and an operation other than keep).
+pub(crate) fn writes_depth_or_stencil(d: &D3D12_DEPTH_STENCIL_DESC) -> bool {
+    let depth = d.DepthEnable.as_bool() && d.DepthWriteMask != D3D12_DEPTH_WRITE_MASK_ZERO;
+    let changes = |f: &D3D12_DEPTH_STENCILOP_DESC| {
+        [f.StencilFailOp, f.StencilDepthFailOp, f.StencilPassOp].iter().any(|&op| op != D3D12_STENCIL_OP_KEEP)
+    };
+    let stencil = d.StencilEnable.as_bool() && d.StencilWriteMask != 0 && (changes(&d.FrontFace) || changes(&d.BackFace));
+    depth || stencil
+}
+
 /// The title's blend state as the host takes it: blending off on integer
 /// render targets. The console ignores blending there, and titles leave it
 /// on (the world sets it on an `R8_UINT` target), but D3D12 does not allow
@@ -582,6 +614,12 @@ pub(crate) struct HostPipeline {
     /// A quad mask variant (`super::quad_pipeline`) of a title pipeline with
     /// no pixel stage, which it was given (`super::quad_mask_stage`).
     pub(crate) quad_stage: bool,
+    /// Its draws can be recorded again over stand-in targets and what they
+    /// did recovered (`crate::dof::after`): its first target's blend is
+    /// `out = S + dst * T` with S and T from the source alone
+    /// ([`blend_of_source`]), and it writes neither depth nor stencil
+    /// ([`writes_depth_or_stencil`]). False for compute and mesh pipelines.
+    pub(crate) redrawable: bool,
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
@@ -895,6 +933,7 @@ impl HostPipeline {
                 inputs: Vec::new(),
                 rects: false,
                 state: String::new(),
+                redrawable: false,
                 samples: 1,
                 sample_mask: u32::MAX,
                 quad_stage: false,
@@ -952,6 +991,7 @@ impl HostPipeline {
                 inputs: Vec::new(),
                 rects: false,
                 state: String::new(),
+                redrawable: false,
                 samples: g.samples.Count.max(1),
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
@@ -1082,6 +1122,7 @@ impl HostPipeline {
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
             card_name: std::sync::OnceLock::new(),
+            redrawable: blend_of_source(&g.blend.RenderTarget[0]) && !writes_depth_or_stencil(&g.depth),
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
@@ -1608,5 +1649,81 @@ mod quad_mask_tests {
     fn the_default_state_does_not_take_the_quad_mask() {
         // Topology undefined and no depth format: not prewarmed.
         assert!(!GraphicsState::default().takes_quad_mask());
+    }
+}
+
+#[cfg(test)]
+mod redraw_tests {
+    use super::{blend_of_source, writes_depth_or_stencil};
+    use windows::Win32::Graphics::Direct3D12::*;
+
+    fn blend(enable: bool, src: D3D12_BLEND, dst: D3D12_BLEND, op: D3D12_BLEND_OP) -> D3D12_RENDER_TARGET_BLEND_DESC {
+        D3D12_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: enable.into(),
+            SrcBlend: src,
+            DestBlend: dst,
+            BlendOp: op,
+            SrcBlendAlpha: D3D12_BLEND_ONE,
+            DestBlendAlpha: D3D12_BLEND_ZERO,
+            BlendOpAlpha: D3D12_BLEND_OP_ADD,
+            RenderTargetWriteMask: 0xf,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_blend_of_the_source_alone_is_one_that_can_be_redrawn_over_stand_ins() {
+        // out = S + dst * T, S and T from the source alone.
+        assert!(blend_of_source(&blend(true, D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD)));
+        assert!(blend_of_source(&blend(true, D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD)));
+        assert!(blend_of_source(&blend(true, D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD)));
+        assert!(blend_of_source(&blend(false, D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD)));
+        // A factor of the target's own, an operation not a sum.
+        assert!(!blend_of_source(&blend(true, D3D12_BLEND_DEST_ALPHA, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD)));
+        assert!(!blend_of_source(&blend(true, D3D12_BLEND_ONE, D3D12_BLEND_INV_DEST_COLOR, D3D12_BLEND_OP_ADD)));
+        assert!(!blend_of_source(&blend(true, D3D12_BLEND_SRC_ALPHA_SAT, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD)));
+        assert!(!blend_of_source(&blend(true, D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_MAX)));
+        assert!(!blend_of_source(&blend(true, D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_SUBTRACT)));
+        let mut logic = blend(false, D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD);
+        logic.LogicOpEnable = true.into();
+        assert!(!blend_of_source(&logic));
+    }
+
+    #[test]
+    fn a_pipeline_that_writes_depth_or_stencil_is_seen_as_writing() {
+        let keep = D3D12_DEPTH_STENCILOP_DESC {
+            StencilFailOp: D3D12_STENCIL_OP_KEEP,
+            StencilDepthFailOp: D3D12_STENCIL_OP_KEEP,
+            StencilPassOp: D3D12_STENCIL_OP_KEEP,
+            StencilFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+        };
+        let none = D3D12_DEPTH_STENCIL_DESC {
+            DepthEnable: false.into(),
+            DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
+            DepthFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+            StencilEnable: false.into(),
+            StencilReadMask: 0xff,
+            StencilWriteMask: 0xff,
+            FrontFace: keep,
+            BackFace: keep,
+        };
+        assert!(!writes_depth_or_stencil(&none));
+        // Depth tested but not written; stencil tested with every op keep.
+        assert!(!writes_depth_or_stencil(&D3D12_DEPTH_STENCIL_DESC {
+            DepthEnable: true.into(),
+            DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ZERO,
+            StencilEnable: true.into(),
+            ..none
+        }));
+        assert!(writes_depth_or_stencil(&D3D12_DEPTH_STENCIL_DESC { DepthEnable: true.into(), ..none }));
+        let incr = D3D12_DEPTH_STENCILOP_DESC { StencilPassOp: D3D12_STENCIL_OP_INCR, ..keep };
+        assert!(writes_depth_or_stencil(&D3D12_DEPTH_STENCIL_DESC { StencilEnable: true.into(), BackFace: incr, ..none }));
+        // A write mask of none writes nothing.
+        assert!(!writes_depth_or_stencil(&D3D12_DEPTH_STENCIL_DESC {
+            StencilEnable: true.into(),
+            StencilWriteMask: 0,
+            BackFace: incr,
+            ..none
+        }));
     }
 }

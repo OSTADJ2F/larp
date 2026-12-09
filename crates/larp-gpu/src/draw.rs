@@ -4382,6 +4382,60 @@ impl State {
         crate::dlssrr::at_anchor(list, self, views);
     }
 
+    /// The depth of field's composite moved behind the upscaler
+    /// (`crate::dof::after`): for a draw of the composite where it is
+    /// moved, the two layers of its first target's size and format, made
+    /// render targets (set to 0 and 1 if new); None where it is drawn as
+    /// it is.
+    fn dof_layers(&mut self, list: &HostList, p: &HostPipeline) -> Option<[ID3D12Resource; 2]> {
+        let pixel = p.stages.get(1)?;
+        if !crate::dof::after::is_moved_program(&pixel.shader.hash) {
+            return None;
+        }
+        // One target, not multisampled: the layers stand in for it alone.
+        let [record] = self.target_views.as_slice() else {
+            once!(targets = self.target_views.len(), "depth of field: a composite with other than one target is drawn as it is");
+            return None;
+        };
+        // Into the picture DLSS upscales, with draws that can be recorded
+        // again over stand-ins.
+        if !crate::dof::after::moves(&pixel.shader.hash, record.resource as usize) {
+            return None;
+        }
+        if !p.redrawable {
+            once!(state = %p.state, "depth of field: a composite whose blend reads its target or that writes depth or stencil is drawn as it is");
+            return None;
+        }
+        let target = crate::resource::host_resource(record.resource)?;
+        // SAFETY: a live host texture.
+        let desc = unsafe { target.GetDesc() };
+        if desc.SampleDesc.Count != 1 {
+            once!(samples = desc.SampleDesc.Count, "depth of field: a multisampled composite target is drawn as it is");
+            return None;
+        }
+        let format = record.desc().map(|d| d.Format).filter(|f| f.0 != 0).unwrap_or(desc.Format);
+        let size = [u32::try_from(desc.Width).ok()?, desc.Height];
+        let (layers, fresh) = crate::dof::after::layers(size, format, record.resource as usize)?;
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::info!(state = %p.state, format = format.0, "depth of field: the composite's pipeline, drawn into the layers (said once)");
+        }
+        crate::dof::after::before_draws(list, &layers, fresh);
+        Some(layers)
+    }
+
+    /// The depth of field's layer `layer` bound as the only render target,
+    /// with the title's depth view.
+    fn dof_target(&mut self, list: &HostList, layer: &ID3D12Resource) {
+        let Some(rtv) = crate::dof::after::target(layer) else { return };
+        let dsv = self.depth_view.and_then(|record| {
+            let texture = crate::resource::host_resource(record.resource)?;
+            Some(crate::host::host()?.dsv(texture, record.depth_desc().as_ref()))
+        });
+        // SAFETY: an open list; the views were just made.
+        unsafe { list.list.OMSetRenderTargets(1, Some(&rtv), false, dsv.as_ref().map(std::ptr::from_ref)) };
+    }
+
     /// Ray Reconstruction's specular hit distance is the reflections'
     /// (`crate::dlssrr`): right behind the dispatch of a program that
     /// writes it, the view its table has there is handed over, to be copied.
@@ -7125,6 +7179,9 @@ impl State {
         let recorded = self.record_before(list, kind == DISPATCH, || {
             format!("indirect kind {kind} max {max} stride {stride} at {arguments:#x}{}", if parts.is_some() { " in parts" } else { "" })
         });
+        // The depth of field's composite behind the upscaler
+        // (`crate::dof::after`): its draws go into the two layers.
+        let dof = if matches!(kind, DRAW | INDEXED) && parts.is_none() { self.dof_layers(list, p) } else { None };
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
@@ -7136,6 +7193,18 @@ impl State {
                 }
                 list.list.SetComputeRoot32BitConstant(*param, 0, *dword);
                 self.sent.forget(true, *param);
+            } else if let Some(layers) = &dof {
+                for layer in layers {
+                    self.dof_target(list, layer);
+                    list.list.ExecuteIndirect(
+                        &signature,
+                        max,
+                        &bounded,
+                        at,
+                        counter.as_ref().map(|(s, _)| &s.buffer),
+                        counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
+                    );
+                }
             } else {
                 list.list.ExecuteIndirect(
                     &signature,
@@ -7147,6 +7216,10 @@ impl State {
                 )
             }
         };
+        if let Some(layers) = &dof {
+            crate::dof::after::after_draws(list, layers);
+            self.targets_viewed(list);
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]

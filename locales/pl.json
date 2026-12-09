@@ -239,6 +239,7 @@
         "pool.alias_pool": "pula aliasów, współdzielona",
         "pool.bind": "wiązania, tabele",
         "pool.copies": "kopie pamięci gry",
+        "pool.depth_of_field": "głębia ostrości",
         "pool.diagnostics": "diagnostyka",
         "pool.fed_heap": "sterta graficzna gry",
         "pool.frame_gen": "generowanie klatek",

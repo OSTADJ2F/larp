@@ -37,7 +37,7 @@ use crate::host::HostList;
 
 mod guides;
 
-pub(crate) use guides::{after_hit_writer, anchor_entries, at_anchor, hit_writer};
+pub(crate) use guides::{SLOTS, ViewSets, after_hit_writer, anchor_entries, at_anchor, hit_writer, typed_load};
 
 /// What NGX is given for the specular hit distance: the texture and the
 /// two matrices (16 `f32` each, row by row, alive with `camera`), or none of

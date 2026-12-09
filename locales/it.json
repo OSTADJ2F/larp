@@ -240,6 +240,7 @@
         "pool.alias_pool": "pool alias, condiviso",
         "pool.bind": "bind scratch, tabelle",
         "pool.copies": "copie memoria gioco",
+        "pool.depth_of_field": "profondità di campo",
         "pool.diagnostics": "diagnostica",
         "pool.fed_heap": "heap alimentato",
         "pool.frame_gen": "generazione di frame",

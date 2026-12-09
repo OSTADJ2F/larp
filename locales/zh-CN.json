@@ -243,6 +243,7 @@
         "pool.alias_pool": "别名池/共享",
         "pool.bind": "绑定暂存/表",
         "pool.copies": "游戏内存拷贝",
+        "pool.depth_of_field": "景深",
         "pool.diagnostics": "诊断",
         "pool.fed_heap": "图形提交堆",
         "pool.frame_gen": "帧生成",

@@ -243,6 +243,7 @@
         "pool.alias_pool": "Alias-Pool",
         "pool.bind": "Bind-Tabellen",
         "pool.copies": "Titel-Kopien",
+        "pool.depth_of_field": "Tiefenschärfe",
         "pool.diagnostics": "Diagnose",
         "pool.fed_heap": "Grafik-Heap",
         "pool.frame_gen": "Frame-Gen",

@@ -38,6 +38,8 @@
 //! `LARP_SKIP_PIPELINES=8bdf68156179f2a0` (or the pixel composites) then
 //! shows what the dropped pass leaves behind.
 
+pub(crate) mod after;
+
 /// What a program of the effect does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {

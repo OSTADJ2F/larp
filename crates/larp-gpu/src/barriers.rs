@@ -1005,6 +1005,12 @@ pub(crate) const UNORDERED_READ_BEFORE: Global =
 pub(crate) const UNORDERED_READ_AFTER: Global =
     Global { sync: [SYNC_COMPUTE_SHADING, SYNC_ALL], access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON] };
 
+/// Ahead of a shader of the layer's that reads and writes the upscaled
+/// picture in place behind the upscaler (`crate::dof::after`): whatever
+/// wrote it last (NGX, the sharpening's dispatch) is done and seen.
+pub(crate) const UPSCALED_BEFORE: Global =
+    Global { sync: [SYNC_ALL, SYNC_COMPUTE_SHADING], access: [ACCESS_COMMON, ACCESS_COMMON] };
+
 /// Records one of the waits around an unordered read
 /// ([`UNORDERED_READ_BEFORE`], [`UNORDERED_READ_AFTER`]) into `list`.
 pub(crate) fn unordered_read(list: &HostList, global: Global) {
@@ -1648,7 +1654,7 @@ mod tests {
 
     #[test]
     fn the_waits_around_an_unordered_read_are_global_barriers_d3d12_takes() {
-        for g in [UNORDERED_READ_BEFORE, UNORDERED_READ_AFTER] {
+        for g in [UNORDERED_READ_BEFORE, UNORDERED_READ_AFTER, UPSCALED_BEFORE] {
             assert!(g.global_takes(), "{g:?}");
             assert!(g.known(), "{g:?}");
         }

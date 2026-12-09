@@ -378,6 +378,7 @@ mod sampler {
             Pool::FrameGen => [244, 124, 206],
             Pool::Sharpen => [140, 232, 176],
             Pool::RayReconstruction => [118, 185, 0],
+            Pool::DepthOfField => [120, 170, 255],
             Pool::Upload => [168, 196, 92],
             Pool::ReadBack => [204, 164, 126],
             Pool::Diagnostics => [164, 164, 196],

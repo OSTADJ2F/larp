@@ -243,6 +243,7 @@
         "pool.alias_pool": "pool alias",
         "pool.bind": "tables de liaison",
         "pool.copies": "copies mémoire",
+        "pool.depth_of_field": "profondeur de champ",
         "pool.diagnostics": "diagnostics",
         "pool.fed_heap": "tas graphique",
         "pool.frame_gen": "gén. d'images",

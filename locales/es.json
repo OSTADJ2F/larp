@@ -241,6 +241,7 @@
         "pool.alias_pool": "grupo de alias, compartido",
         "pool.bind": "borrador de enlaces, tablas",
         "pool.copies": "copias de memoria del juego",
+        "pool.depth_of_field": "profundidad de campo",
         "pool.diagnostics": "diagnóstico",
         "pool.fed_heap": "montón gráfico alimentado",
         "pool.frame_gen": "generación de fotogramas",
