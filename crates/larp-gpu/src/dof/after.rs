@@ -44,7 +44,7 @@
 //! title's composite is drawn as it is from then on.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -77,6 +77,21 @@ fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The switch (`larp_game` setting `dof_after_dlss`): on by default.
+static ASKED: AtomicBool = AtomicBool::new(true);
+
+/// Asks for the composite behind the upscaler (on) or where the title
+/// draws it (off). Off, the layers are let go at the next upscaler
+/// dispatch, once they have been put over its picture.
+pub(crate) fn ask(on: bool) {
+    ASKED.store(on, Relaxed);
+}
+
+/// The switch ([`ask`]).
+pub(crate) fn asked() -> bool {
+    ASKED.load(Relaxed)
+}
+
 /// Whether `hash` (as the layer prints a program) is the composite moved.
 pub(crate) fn is_moved_program(hash: &str) -> bool {
     hash.get(..16).is_some_and(|h| h.eq_ignore_ascii_case(BLEND_COMPOSITE))
@@ -99,6 +114,7 @@ pub(crate) fn note_upscaler(colour: usize) {
 /// draw it as it is.)
 pub(crate) fn moves(hash: &str, target: usize) -> bool {
     is_moved_program(hash)
+        && asked()
         && GIVEN_UP.get().is_none()
         && target != 0
         && UPSCALED.load(Relaxed) == target
@@ -651,6 +667,11 @@ fn record(
         list.keep(texture);
     }
     state.after_foreign(list);
+    // Switched off: no composite goes into the layers from now on; this
+    // dispatch put over its picture what one did, and the lists hold them.
+    if !asked() {
+        *held(&LAYERS) = None;
+    }
 }
 
 #[cfg(test)]
@@ -750,6 +771,17 @@ mod tests {
         assert_eq!(offset_of!(Constants, inv_layer), 24);
         assert_eq!(offset_of!(Constants, keep), 32);
         assert_eq!(size_of::<Constants>(), 48);
+    }
+
+    #[test]
+    fn the_switch_is_on_until_asked_off() {
+        use super::{ask, asked};
+        // (The only test that asks: the switch is the process's.)
+        assert!(asked());
+        ask(false);
+        assert!(!asked());
+        ask(true);
+        assert!(asked());
     }
 
     #[test]

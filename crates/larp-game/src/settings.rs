@@ -42,6 +42,10 @@ pub enum Target {
     /// The model Ray Reconstruction runs (`larp_gpu::dlssrr` `ask_preset`):
     /// NGX's preset number, 0 for NVIDIA's per mode.
     RrPreset,
+    /// The depth of field's composite drawn over DLSS's upscaled picture
+    /// (`larp_gpu::dof` `ask_after_upscaler`): 0 where the title draws it,
+    /// 1 behind the upscaler.
+    DofAfterUpscaler,
     /// The render size of the title's own temporal upscaler (TAA2) as a
     /// part of the output size, its result then resolved at the whole
     /// output (`apps/larp` `taa_ratios`); at default the title's own
@@ -100,6 +104,7 @@ impl Target {
             Target::JitterPattern => Some("R2"),
             Target::RayReconstruction => Some("off"),
             Target::RrPreset => Some("F"),
+            Target::DofAfterUpscaler => Some("on"),
             Target::TaaScale => Some("2/3"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
@@ -126,6 +131,7 @@ impl Target {
             | Target::JitterPattern
             | Target::RayReconstruction
             | Target::RrPreset
+            | Target::DofAfterUpscaler
             | Target::TaaScale
             | Target::Reflex
             | Target::Upscaler
@@ -422,6 +428,18 @@ pub const SETTINGS: &[Setting] = &[
         // `larp_gpu::dlssrr::PRESETS`.
         target: Target::RrPreset,
         choices: &[c("auto", 0.0), c("D", 4.0), c("E", 5.0), c("F", 6.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dof_after_dlss",
+        page: Page::Picture,
+        label: "Depth of field after DLSS",
+        about: "Draws the game's depth-of-field blur over the picture DLSS has upscaled, as NVIDIA asks, instead of before it: DLSS and Ray Reconstruction upscale a sharp picture and the blur is laid over the result. Off: the game's own order. Changes at once; used only while DLSS upscales.",
+        // `larp_gpu::dof::after`: the composite's draw recorded into layers
+        // of the layer's and put over the upscaled picture.
+        target: Target::DofAfterUpscaler,
+        choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: None,
     },

@@ -275,6 +275,8 @@
         "setting.directional_shadow_quality.label": "Calidad de sombras del sol",
         "setting.dlss_preset.about": "El modelo que usa DLSS. auto: la elección de NVIDIA según el modo (K para DLAA, calidad y equilibrado, M para rendimiento, L para ultrarrendimiento). J, K: modelos transformer; L, M: modelos transformer más nuevos, más nítidos y con menos ghosting, pero más costosos; E, F: obsoletos. Se aplica al instante; solo se usa mientras DLSS escala la imagen.",
         "setting.dlss_preset.label": "Preset de DLSS",
+        "setting.dof_after_dlss.about": "Dibuja el desenfoque de profundidad de campo del juego sobre la imagen ya escalada por DLSS, como pide NVIDIA, en lugar de antes: DLSS y Ray Reconstruction escalan una imagen nítida y el desenfoque se aplica sobre el resultado. Desactivado: el orden propio del juego. Cambia al instante; solo se usa mientras DLSS escala.",
+        "setting.dof_after_dlss.label": "Profundidad de campo tras DLSS",
         "setting.exposure.about": "Ajuste de brillo en directo en EV de la imagen final (-2,0 a +2,0 EV). Funciona al momento sin reiniciar.",
         "setting.exposure.label": "Exposición (EV)",
         "setting.film_grain.about": "El grano de película del juego en la imagen final. Desactivado, se dibuja la composición final propia del juego sin grano (la variante sin ruido del mismo pase, que el juego también tiene), sin cambiar el resto de la imagen. Se aplica al instante.",

@@ -277,6 +277,8 @@
         "setting.directional_shadow_quality.label": "太阳阴影品质",
         "setting.dlss_preset.about": "DLSS 使用的模型。auto：由 NVIDIA 按模式选择（DLAA、质量和平衡用 K，性能用 M，超级性能用 L）。J、K：Transformer 模型；L、M：更新的 Transformer 模型，更清晰、拖影更少，但开销更大；E、F：已弃用。立即生效；仅在 DLSS 放大时使用。",
         "setting.dlss_preset.label": "DLSS 预设",
+        "setting.dof_after_dlss.about": "按 NVIDIA 的要求，将游戏的景深模糊叠加在 DLSS 放大后的画面上，而不是放大之前：DLSS 与光线重建放大的是清晰画面，模糊再叠加到结果上。关闭：游戏自己的顺序。立即生效；仅在 DLSS 放大时使用。",
+        "setting.dof_after_dlss.label": "DLSS 之后的景深",
         "setting.exposure.about": "成品画面的实时亮度 EV 偏移（-2.0 到 +2.0 EV），无需重启立即生效。",
         "setting.exposure.label": "曝光 (EV)",
         "setting.film_grain.about": "游戏在最终画面上的胶片颗粒。关闭时使用游戏自带的无颗粒最终合成（同一通道的无噪点版本，游戏本身也有），画面其余部分不变。立即生效。",

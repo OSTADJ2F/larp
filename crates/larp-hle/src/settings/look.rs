@@ -111,7 +111,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.upscaling",
         &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "dlss_preset", "ray_reconstruction", "rr_preset", "jitter_pattern", "upscaler_sharpening"]),
+            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "dlss_preset", "ray_reconstruction", "rr_preset", "dof_after_dlss", "jitter_pattern", "upscaler_sharpening"]),
             ("look.section.detail", &["taa", "texture_detail", "+graphics_preset"]),
         ],
     ),
@@ -934,6 +934,8 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
             opt_of(s, "upscaler").and_then(value_of).is_some_and(|v| v != 1.0)
                 || opt_of(s, "ray_reconstruction").and_then(value_of).is_none_or(|v| v != 1.0)
         }
+        // The depth of field moves behind DLSS only.
+        "dof_after_dlss" => opt_of(s, "upscaler").and_then(value_of).is_some_and(|v| v != 1.0),
         _ => false,
     }
 }

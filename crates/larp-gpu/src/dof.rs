@@ -40,6 +40,13 @@
 
 pub(crate) mod after;
 
+/// Asks for the depth of field's composite over DLSS's upscaled picture
+/// (on) or where the title draws it (off); from any thread, taken at the
+/// next composite (`after`).
+pub fn ask_after_upscaler(on: bool) {
+    after::ask(on);
+}
+
 /// What a program of the effect does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {

@@ -277,6 +277,8 @@
         "setting.directional_shadow_quality.label": "Sonnenschatten",
         "setting.dlss_preset.about": "Das Modell, das DLSS verwendet. auto: NVIDIAs Wahl je Modus (K für DLAA, Qualität und Ausgewogen, M für Leistung, L für Ultra-Leistung). J, K: Transformer-Modelle; L, M: neuere Transformer-Modelle, schärfer und mit weniger Geisterbildern, aber aufwendiger; E, F: veraltet. Wirkt sofort; nur genutzt, während DLSS hochskaliert.",
         "setting.dlss_preset.label": "DLSS-Voreinstellung",
+        "setting.dof_after_dlss.about": "Legt die Tiefenschärfe-Unschärfe des Spiels über das von DLSS hochskalierte Bild statt davor, wie NVIDIA es verlangt: DLSS und Ray Reconstruction skalieren ein scharfes Bild hoch, und die Unschärfe wird über das Ergebnis gelegt. Aus: die Reihenfolge des Spiels. Wirkt sofort; nur genutzt, solange DLSS hochskaliert.",
+        "setting.dof_after_dlss.label": "Tiefenschärfe nach DLSS",
         "setting.exposure.about": "Live-Helligkeitskorrektur in EV für das fertige Bild (-2,0 bis +2,0 EV). Wirkt sofort.",
         "setting.exposure.label": "Belichtung (EV)",
         "setting.film_grain.about": "Das Filmkorn des Spiels im fertigen Bild. Aus zeichnet die eigene Endkomposition des Spiels ohne Korn (die Variante desselben Durchgangs ohne Rauschen, die das Spiel ebenfalls hat), der Rest des Bildes bleibt unverändert. Wirkt sofort.",

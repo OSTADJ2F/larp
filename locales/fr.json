@@ -277,6 +277,8 @@
         "setting.directional_shadow_quality.label": "Ombres du soleil",
         "setting.dlss_preset.about": "Le modèle qu'utilise DLSS. auto : le choix de NVIDIA selon le mode (K pour DLAA, qualité et équilibré, M pour performance, L pour ultra performance). J, K : modèles transformer ; L, M : modèles transformer plus récents, plus nets et avec moins d'images fantômes, mais plus coûteux ; E, F : obsolètes. Prend effet immédiatement ; utilisé seulement quand DLSS met à l'échelle.",
         "setting.dlss_preset.label": "Préréglage DLSS",
+        "setting.dof_after_dlss.about": "Applique le flou de profondeur de champ du jeu sur l'image déjà mise à l'échelle par DLSS, comme le demande NVIDIA, plutôt qu'avant : DLSS et Ray Reconstruction mettent à l'échelle une image nette et le flou est posé sur le résultat. Désactivé : l'ordre du jeu. Change immédiatement ; utilisé seulement quand DLSS met à l'échelle.",
+        "setting.dof_after_dlss.label": "Profondeur de champ après DLSS",
         "setting.exposure.about": "Décalage de luminosité en direct en EV pour l'image finale (-2,0 à +2,0 EV). Sans redémarrage.",
         "setting.exposure.label": "Exposition (EV)",
         "setting.film_grain.about": "Le grain de film du jeu sur l'image finale. Désactivé, le jeu dessine sa propre composition finale sans grain (la variante sans bruit de la même passe, que le jeu possède aussi), le reste de l'image inchangé. Prend effet immédiatement.",

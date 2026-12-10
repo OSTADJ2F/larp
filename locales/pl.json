@@ -273,6 +273,8 @@
         "setting.directional_shadow_quality.label": "Cienie słońca",
         "setting.dlss_preset.about": "Model używany przez DLSS. auto: wybór NVIDII zależnie od trybu (K dla DLAA, jakości i trybu zrównoważonego, M dla wydajności, L dla ultrawydajności). J, K: modele transformer; L, M: nowsze modele transformer, ostrzejsze i z mniejszym smużeniem, ale bardziej wymagające; E, F: przestarzałe. Działa od razu; używane tylko, gdy DLSS skaluje obraz.",
         "setting.dlss_preset.label": "Preset DLSS",
+        "setting.dof_after_dlss.about": "Nakłada rozmycie głębi ostrości gry na obraz już przeskalowany przez DLSS, tak jak zaleca NVIDIA, zamiast przed nim: DLSS i Ray Reconstruction skalują ostry obraz, a rozmycie jest nakładane na wynik. Wyłączone: kolejność gry. Działa od razu; używane tylko, gdy skaluje DLSS.",
+        "setting.dof_after_dlss.label": "Głębia ostrości po DLSS",
         "setting.exposure.about": "Korekta jasności gotowego obrazu w EV na żywo (od -2,0 do +2,0 EV). Działa od razu, bez restartu.",
         "setting.exposure.label": "Ekspozycja (EV)",
         "setting.film_grain.about": "Ziarno filmowe gry na gotowym obrazie. Wyłączone rysuje własną końcową kompozycję gry bez ziarna (wariant tego samego przebiegu bez szumu, który gra również ma), reszta obrazu bez zmian. Działa od razu.",

@@ -274,6 +274,8 @@
         "setting.directional_shadow_quality.label": "Qualità delle ombre del sole",
         "setting.dlss_preset.about": "Il modello usato da DLSS. auto: la scelta di NVIDIA per modalità (K per DLAA, qualità e bilanciato, M per prestazioni, L per ultra prestazioni). J, K: modelli transformer; L, M: modelli transformer più recenti, più nitidi e con meno ghosting, ma più pesanti; E, F: deprecati. Ha effetto subito; usato solo mentre DLSS esegue l'upscaling.",
         "setting.dlss_preset.label": "Preset DLSS",
+        "setting.dof_after_dlss.about": "Applica la sfocatura della profondità di campo del gioco sull'immagine già scalata da DLSS, come chiede NVIDIA, invece che prima: DLSS e Ray Reconstruction scalano un'immagine nitida e la sfocatura viene sovrapposta al risultato. Disattivato: l'ordine del gioco. Cambia subito; usato solo mentre DLSS scala.",
+        "setting.dof_after_dlss.label": "Profondità di campo dopo DLSS",
         "setting.exposure.about": "Scostamento della luminosità in tempo reale in EV per l'immagine finita (da -2,0 a +2,0 EV). Funziona subito, senza riavviare.",
         "setting.exposure.label": "Esposizione (EV)",
         "setting.film_grain.about": "La grana pellicola del gioco sull'immagine finale. Disattivata, il gioco disegna la propria composizione finale senza grana (la variante senza rumore dello stesso passaggio, che il gioco ha già), il resto dell'immagine invariato. Ha effetto subito.",
